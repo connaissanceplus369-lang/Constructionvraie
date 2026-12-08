@@ -1,0 +1,324 @@
+package com.archiplan
+
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { MaterialTheme(colorScheme = lightColorScheme()) { App() } }
+    }
+}
+
+// ---------------------------------------------------------------- composants de réglage
+@Composable
+fun LabeledSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, fmt: (Float) -> String, onChange: (Float) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.width(100.dp), fontSize = 13.sp)
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = { onChange((it * 100).roundToInt() / 100f) },
+            valueRange = range, modifier = Modifier.weight(1f)
+        )
+        Text(fmt(value), Modifier.width(60.dp), fontSize = 13.sp)
+    }
+}
+
+@Composable
+fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
+    Button(
+        onClick = onClick, contentPadding = PaddingValues(horizontal = 12.dp),
+        colors = if (selected) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors()
+    ) { Text(text, fontSize = 12.sp) }
+}
+
+@Composable
+fun MatRow(opts: List<Mat>, sel: Mat, onPick: (Mat) -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        opts.forEach { m ->
+            Button(
+                onClick = { onPick(m) }, contentPadding = PaddingValues(horizontal = 10.dp),
+                colors = if (m == sel) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors()
+            ) {
+                Image(Textures.get(m).asImageBitmap(), null, Modifier.size(20.dp).clip(CircleShape))
+                Spacer(Modifier.width(6.dp))
+                Text(m.label, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
+fun TintRow(sel: Int, onPick: (Int) -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TINTS.forEach { t ->
+            Box(
+                Modifier.size(32.dp).clip(CircleShape).background(Color(t))
+                    .border(if (t == sel) 3.dp else 1.dp, if (t == sel) Color(0xFF1E88E5) else Color.Gray, CircleShape)
+                    .clickable { onPick(t) }
+            )
+        }
+    }
+}
+
+@Composable
+fun WallPanel(w: Wall, onChange: (Wall) -> Unit) {
+    LabeledSlider("Épaisseur", w.t, 0.10f..0.50f, { "${(it * 100).roundToInt()} cm" }) { onChange(w.copy(t = it)) }
+    LabeledSlider("Hauteur", w.h, 2f..6f, { "%.2f m".format(it) }) { onChange(w.copy(h = it)) }
+    Text("Matériau", fontSize = 12.sp); MatRow(WALL_MATS, w.mat) { onChange(w.copy(mat = it)) }
+    Text("Couleur", fontSize = 12.sp); TintRow(w.tint) { onChange(w.copy(tint = it)) }
+    LabeledSlider("Chaînage haut", w.chainH, 0f..0.5f, { if (it < 0.01f) "aucun" else "${(it * 100).roundToInt()} cm" }) { onChange(w.copy(chainH = it)) }
+    if (w.chainH > 0.01f) MatRow(STRUCT_MATS, w.chainMat) { onChange(w.copy(chainMat = it)) }
+}
+
+@Composable
+fun ColumnPanel(c: Poteau, onChange: (Poteau) -> Unit) {
+    LabeledSlider("Section", c.size, 0.15f..0.80f, { "${(it * 100).roundToInt()} cm" }) { onChange(c.copy(size = it)) }
+    LabeledSlider("Hauteur", c.h, 2f..6f, { "%.2f m".format(it) }) { onChange(c.copy(h = it)) }
+    Text("Matériau", fontSize = 12.sp); MatRow(STRUCT_MATS, c.mat) { onChange(c.copy(mat = it)) }
+    Text("Couleur", fontSize = 12.sp); TintRow(c.tint) { onChange(c.copy(tint = it)) }
+}
+
+@Composable
+fun OpeningPanel(o: Opening, onChange: (Opening) -> Unit) {
+    LabeledSlider("Largeur", o.w, 0.4f..3f, { "%.2f m".format(it) }) { onChange(o.copy(w = it)) }
+    LabeledSlider("Hauteur", o.h, 0.4f..2.6f, { "%.2f m".format(it) }) { onChange(o.copy(h = it)) }
+    if (o.type == OType.WINDOW) LabeledSlider("Allège", o.sill, 0f..1.5f, { "%.2f m".format(it) }) { onChange(o.copy(sill = it)) }
+    Text("Matériau du cadre", fontSize = 12.sp); MatRow(FRAME_MATS, o.mat) { onChange(o.copy(mat = it)) }
+    Text("Couleur", fontSize = 12.sp); TintRow(o.tint) { onChange(o.copy(tint = it)) }
+}
+
+@Composable
+fun PropsPanel(p: Project, tool: Tool) {
+    val sel = p.sel
+    if (sel == null && tool !in listOf(Tool.WALL, Tool.COLUMN, Tool.DOOR, Tool.WINDOW)) return
+    @Composable fun header(title: String, deletable: Boolean) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), fontSize = 14.sp)
+            if (deletable) TextButton(onClick = { p.deleteSel() }) { Text("Supprimer") }
+        }
+    }
+    Column(Modifier.fillMaxWidth().heightIn(max = 230.dp).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp)) {
+        when {
+            sel is Sel.W -> p.walls.firstOrNull { it.id == sel.id }?.let { header("Mur sélectionné", true); WallPanel(it) { n -> p.updateWall(n) } }
+            sel is Sel.O -> p.openings.firstOrNull { it.id == sel.id }?.let { header(if (it.type == OType.DOOR) "Porte sélectionnée" else "Fenêtre sélectionnée", true); OpeningPanel(it) { n -> p.updateOpening(n) } }
+            sel is Sel.C -> p.columns.firstOrNull { it.id == sel.id }?.let { header("Poteau sélectionné", true); ColumnPanel(it) { n -> p.updateColumn(n) } }
+            tool == Tool.WALL -> { header("Style des nouveaux murs", false); WallPanel(p.tplWall) { p.tplWall = it } }
+            tool == Tool.COLUMN -> { header("Style des nouveaux poteaux", false); ColumnPanel(p.tplCol) { p.tplCol = it } }
+            tool == Tool.DOOR -> { header("Style des nouvelles portes", false); OpeningPanel(p.tplDoor) { p.tplDoor = it } }
+            tool == Tool.WINDOW -> { header("Style des nouvelles fenêtres", false); OpeningPanel(p.tplWin) { p.tplWin = it } }
+        }
+    }
+}
+
+@Composable
+fun RoofPanel(p: Project) {
+    val r = p.roof
+    fun upd(n: Roof) { p.roof = n.copy(enabled = true) }
+    Column(Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()).padding(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Afficher le toit", Modifier.weight(1f)); Switch(checked = r.enabled, onCheckedChange = { p.roof = r.copy(enabled = it) })
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            RoofType.values().forEach { t -> Chip(t.label, r.type == t) { upd(r.copy(type = t)) } }
+        }
+        if (r.type != RoofType.FLAT) {
+            LabeledSlider("Pente", r.pitch, 5f..60f, { "${it.roundToInt()}°" }) { upd(r.copy(pitch = it)) }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Chip("Faîtage sens X", r.ridgeX) { upd(r.copy(ridgeX = true)) }
+                Chip("Faîtage sens Y", !r.ridgeX) { upd(r.copy(ridgeX = false)) }
+            }
+        }
+        LabeledSlider("Débord", r.overhang, 0f..1.2f, { "${(it * 100).roundToInt()} cm" }) { upd(r.copy(overhang = it)) }
+        LabeledSlider("Épaisseur", r.thick, 0.05f..0.4f, { "${(it * 100).roundToInt()} cm" }) { upd(r.copy(thick = it)) }
+        Text("Matériau", fontSize = 12.sp); MatRow(ROOF_MATS, r.mat) { upd(r.copy(mat = it)) }
+        Text("Couleur", fontSize = 12.sp); TintRow(r.tint) { upd(r.copy(tint = it)) }
+    }
+}
+
+// ---------------------------------------------------------------- application
+@Composable
+fun App() {
+    val ctx = LocalContext.current
+    val project = remember { Project() }
+    var tab by remember { mutableIntStateOf(0) }
+    var tool by remember { mutableStateOf(Tool.WALL) }
+    var yaw by remember { mutableFloatStateOf(0.6f) }
+    var pitch by remember { mutableFloatStateOf(0.5f) }
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var facade by remember { mutableIntStateOf(0) }
+    var menu by remember { mutableStateOf(false) }
+    val orbit: (Offset, Float) -> Unit = { pan, z ->
+        yaw += pan.x * 0.01f
+        pitch = (pitch + pan.y * 0.01f).coerceIn(0.05f, 1.5f)
+        zoom = (zoom * z).coerceIn(0.3f, 5f)
+    }
+    fun toast(ok: Boolean, where: String) =
+        Toast.makeText(ctx, if (ok) "Enregistré : $where" else "Échec de l'enregistrement", Toast.LENGTH_LONG).show()
+
+    Column(Modifier.fillMaxSize().systemBarsPadding()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Construction Vraie", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            TextButton(onClick = { project.undo() }) { Text("Annuler") }
+            Box {
+                Button(onClick = { menu = true }) { Text("Exporter") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Plan 2D (PNG)") }, onClick = {
+                        menu = false; toast(Export.savePng(ctx, Export.planBitmap(project), "plan2d"), "Images/ConstructionVraie")
+                    })
+                    DropdownMenuItem(text = { Text("Vue 3D (PNG)") }, onClick = {
+                        menu = false; toast(Export.savePng(ctx, Export.view3dBitmap(project, yaw, pitch, zoom), "vue3d"), "Images/ConstructionVraie")
+                    })
+                    DropdownMenuItem(text = { Text("4 façades (PNG)") }, onClick = {
+                        menu = false
+                        toast(FACADES.all { (n, a) -> Export.savePng(ctx, Export.facadeBitmap(project, n, a), "facade_$n") }, "Images/ConstructionVraie")
+                    })
+                    DropdownMenuItem(text = { Text("Projet complet (PDF)") }, onClick = {
+                        menu = false; toast(Export.savePdf(ctx, project, yaw, pitch, zoom), "Téléchargements/ConstructionVraie")
+                    })
+                }
+            }
+        }
+        TabRow(selectedTabIndex = tab) {
+            listOf("Plan 2D", "Vue 3D", "Façades", "Toit").forEachIndexed { i, t ->
+                Tab(selected = tab == i, onClick = { tab = i; project.sel = null }, text = { Text(t, fontSize = 13.sp) })
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when (tab) {
+                0 -> PlanEditor(project, tool)
+                1 -> Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Toit", Modifier.weight(1f))
+                        Switch(checked = project.roof.enabled, onCheckedChange = { project.roof = project.roof.copy(enabled = it) })
+                    }
+                    Scene(project, yaw, pitch, zoom, false, Modifier.weight(1f).fillMaxWidth(), orbit)
+                }
+                2 -> Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FACADES.forEachIndexed { i, (n, _) -> Chip(n, facade == i) { facade = i } }
+                    }
+                    Scene(project, FACADES[facade].second, 0f, 1f, true, Modifier.weight(1f).fillMaxWidth())
+                }
+                else -> Column(Modifier.fillMaxSize()) {
+                    Scene(project, yaw, pitch, zoom, false, Modifier.weight(1f).fillMaxWidth(), orbit)
+                    RoofPanel(project)
+                }
+            }
+        }
+        if (tab == 0) {
+            PropsPanel(project, tool)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Tool.values().forEach { t ->
+                    Chip(t.label, tool == t) { tool = t; if (t != Tool.SELECT) project.sel = null }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun Scene(p: Project, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, modifier: Modifier, onGesture: (Offset, Float) -> Unit = { _, _ -> }) {
+    Canvas(modifier.pointerInput(Unit) { detectTransformGestures { _, pan, z, _ -> onGesture(pan, z) } }) {
+        drawIntoCanvas { Render.view3d(it.nativeCanvas, p, size.width, size.height, yaw, pitch, zoom, ortho) }
+    }
+}
+
+@Composable
+fun PlanEditor(p: Project, tool: Tool) {
+    val ctx = LocalContext.current
+    var scale by remember { mutableFloatStateOf(70f) }
+    var off by remember { mutableStateOf(Offset(60f, 60f)) }
+    var draft by remember { mutableStateOf<Wall?>(null) }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    fun toW(o: Offset) = Offset((o.x - off.x) / scale, (o.y - off.y) / scale)
+    fun zoomBy(f: Float) {
+        val c = Offset(size.width / 2f, size.height / 2f)
+        val ns = (scale * f).coerceIn(15f, 300f)
+        off = c - (c - off) * (ns / scale); scale = ns
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Canvas(
+            Modifier.fillMaxSize().onSizeChanged { size = it }.pointerInput(tool) {
+                when (tool) {
+                    Tool.PAN -> detectTransformGestures { centroid, pan, z, _ ->
+                        val ns = (scale * z).coerceIn(15f, 300f)
+                        off = centroid - (centroid - off) * (ns / scale) + pan
+                        scale = ns
+                    }
+                    Tool.WALL -> detectDragGestures(
+                        onDragStart = { o ->
+                            val w = toW(o); val (x, y) = p.snap(w.x, w.y)
+                            draft = p.tplWall.copy(id = 0, ax = x, ay = y, bx = x, by = y)
+                        },
+                        onDrag = { ch, _ ->
+                            ch.consume()
+                            val d = draft ?: return@detectDragGestures
+                            val w = toW(ch.position)
+                            var (x, y) = p.snap(w.x, w.y)
+                            if (abs(x - d.ax) < 0.15f) x = d.ax
+                            if (abs(y - d.ay) < 0.15f) y = d.ay
+                            draft = d.copy(bx = x, by = y)
+                        },
+                        onDragEnd = { draft?.let { if (it.len > 0.1f) p.addWall(it) }; draft = null },
+                        onDragCancel = { draft = null }
+                    )
+                    else -> detectTapGestures { o ->
+                        val w = toW(o)
+                        when (tool) {
+                            Tool.SELECT -> p.sel = p.pick(w.x, w.y)
+                            Tool.COLUMN -> p.addColumn(w.x, w.y)
+                            Tool.DOOR -> if (!p.addOpening(w.x, w.y, OType.DOOR)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
+                            Tool.WINDOW -> if (!p.addOpening(w.x, w.y, OType.WINDOW)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
+                            else -> p.erase(w.x, w.y)
+                        }
+                    }
+                }
+            }
+        ) {
+            drawIntoCanvas { Render.plan(it.nativeCanvas, p, size.width, size.height, scale, off.x, off.y, draft, p.sel) }
+        }
+        Column(Modifier.align(Alignment.TopEnd).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = { zoomBy(1.25f) }) { Text("+") }
+            OutlinedButton(onClick = { zoomBy(0.8f) }) { Text("−") }
+            OutlinedButton(onClick = {
+                val (s, ox, oy) = Render.fitPlan(p, size.width.toFloat(), size.height.toFloat())
+                scale = s.coerceIn(15f, 300f); off = Offset(ox, oy)
+            }) { Text("⌖") }
+        }
+    }
+}
