@@ -3,6 +3,7 @@ package com.archiplan
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -189,12 +190,22 @@ fun App() {
     fun toast(ok: Boolean, dest: String) =
         Toast.makeText(ctx, if (ok) "Enregistré : $dest" else "Échec de l'enregistrement", Toast.LENGTH_LONG).show()
 
+    BackHandler(enabled = tab != 0) { tab = 0 }
+
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Construction Vraie", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            TextButton(onClick = { project.undo() }) { Text("Annuler") }
-            Box {
-                Button(onClick = { menu = true }) { Text("Exporter") }
+        Text("Construction Vraie", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Button(onClick = { project.undo() }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("↶ Retour", fontSize = 13.sp) }
+            Button(
+                onClick = {
+                    if (project.sel != null) project.deleteSel()
+                    else Toast.makeText(ctx, "Outil Sélection : touchez un mur, poteau, porte ou fenêtre, puis Supprimer", Toast.LENGTH_LONG).show()
+                },
+                modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))
+            ) { Text("Supprimer", fontSize = 13.sp) }
+            Box(Modifier.weight(1f)) {
+                Button(onClick = { menu = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(4.dp)) { Text("Exporter", fontSize = 13.sp) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Plan 2D (PNG)") }, onClick = {
                         menu = false; toast(Export.savePng(ctx, Export.planBitmap(project), "plan2d"), "Images/ConstructionVraie")
@@ -212,9 +223,13 @@ fun App() {
                 }
             }
         }
-        TabRow(selectedTabIndex = tab) {
-            listOf("Plan 2D", "Vue 3D", "Façades", "Toit").forEachIndexed { i, t ->
-                Tab(selected = tab == i, onClick = { tab = i; project.sel = null }, text = { Text(t, fontSize = 13.sp) })
+        Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("2D", "3D", "Façades", "Toit").forEachIndexed { i, t ->
+                Button(
+                    onClick = { tab = i; project.sel = null },
+                    modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp),
+                    colors = if (tab == i) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors()
+                ) { Text(t, fontSize = 14.sp) }
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -228,9 +243,15 @@ fun App() {
                     Scene(project, yaw, pitch, zoom, false, Modifier.weight(1f).fillMaxWidth(), orbit)
                 }
                 2 -> Column(Modifier.fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FACADES.forEachIndexed { i, (n, _) -> Chip(n, facade == i) { facade = i } }
+                    Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FACADES.forEachIndexed { i, _ ->
+                            Button(
+                                onClick = { facade = i }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp),
+                                colors = if (facade == i) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors()
+                            ) { Text("Façade ${i + 1}", fontSize = 12.sp) }
+                        }
                     }
+                    Text("Façade ${facade + 1} : côté ${FACADES[facade].first}", Modifier.padding(horizontal = 12.dp), fontSize = 13.sp)
                     Scene(project, FACADES[facade].second, 0f, 1f, true, Modifier.weight(1f).fillMaxWidth())
                 }
                 else -> Column(Modifier.fillMaxSize()) {
