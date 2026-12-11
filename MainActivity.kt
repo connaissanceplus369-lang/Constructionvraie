@@ -32,6 +32,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,11 +61,16 @@ fun LabeledSlider(label: String, value: Float, range: ClosedFloatingPointRange<F
 }
 
 @Composable
+fun btnColors(sel: Boolean) =
+    if (sel) ButtonDefaults.buttonColors(containerColor = Color(0xFF0D2A6B), contentColor = Color.White)
+    else ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD54F), contentColor = Color.Black)
+
+@Composable
 fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
     Button(
         onClick = onClick, contentPadding = PaddingValues(horizontal = 12.dp),
-        colors = if (selected) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors()
-    ) { Text(text, fontSize = 12.sp) }
+        colors = btnColors(selected)
+    ) { Text(text, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
 }
 
 @Composable
@@ -73,11 +79,11 @@ fun MatRow(opts: List<Mat>, sel: Mat, onPick: (Mat) -> Unit) {
         opts.forEach { m ->
             Button(
                 onClick = { onPick(m) }, contentPadding = PaddingValues(horizontal = 10.dp),
-                colors = if (m == sel) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors()
+                colors = btnColors(m == sel)
             ) {
                 Image(Textures.get(m).asImageBitmap(), null, Modifier.size(20.dp).clip(CircleShape))
                 Spacer(Modifier.width(6.dp))
-                Text(m.label, fontSize = 12.sp)
+                Text(m.label, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -200,17 +206,17 @@ fun App() {
             Text("Conception de Plan", style = MaterialTheme.typography.titleMedium)
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Button(onClick = { project.undo() }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("↶ Retour", fontSize = 13.sp) }
+            Button(onClick = { project.undo() }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(4.dp), colors = btnColors(true)) { Text("↶ Retour", fontSize = 15.sp, fontWeight = FontWeight.Bold) }
             Button(
                 onClick = {
                     if (project.sel != null) project.deleteSel()
                     else Toast.makeText(ctx, "Outil Sélection : touchez un mur, poteau, porte ou fenêtre, puis Supprimer", Toast.LENGTH_LONG).show()
                 },
-                modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))
-            ) { Text("Supprimer", fontSize = 13.sp) }
+                modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(4.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F), contentColor = Color.White)
+            ) { Text("Supprimer", fontSize = 15.sp, fontWeight = FontWeight.Bold) }
             Box(Modifier.weight(1f)) {
-                Button(onClick = { menu = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(4.dp)) { Text("Exporter", fontSize = 13.sp) }
+                Button(onClick = { menu = true }, modifier = Modifier.fillMaxWidth().height(48.dp), contentPadding = PaddingValues(4.dp), colors = btnColors(true)) { Text("Exporter", fontSize = 15.sp, fontWeight = FontWeight.Bold) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Plan 2D (PNG)") }, onClick = {
                         menu = false; toast(Export.savePng(ctx, Export.planBitmap(project), "plan2d"), "Images/ConstructionVraie")
@@ -232,9 +238,9 @@ fun App() {
             listOf("2D", "3D", "Façades", "Toit").forEachIndexed { i, t ->
                 Button(
                     onClick = { tab = i; project.sel = null },
-                    modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp),
-                    colors = if (tab == i) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors()
-                ) { Text(t, fontSize = 14.sp) }
+                    modifier = Modifier.weight(1f).height(54.dp), contentPadding = PaddingValues(4.dp),
+                    colors = btnColors(tab == i)
+                ) { Text(t, fontSize = 18.sp, fontWeight = FontWeight.Bold) }
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -251,9 +257,9 @@ fun App() {
                     Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FACADES.forEachIndexed { i, _ ->
                             Button(
-                                onClick = { facade = i }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp),
-                                colors = if (facade == i) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors()
-                            ) { Text("Façade ${i + 1}", fontSize = 12.sp) }
+                                onClick = { facade = i }, modifier = Modifier.weight(1f).height(50.dp), contentPadding = PaddingValues(2.dp),
+                                colors = btnColors(facade == i)
+                            ) { Text("Façade ${i + 1}", fontSize = 15.sp, fontWeight = FontWeight.Bold) }
                         }
                     }
                     Text("Façade ${facade + 1} : côté ${FACADES[facade].first}", Modifier.padding(horizontal = 12.dp), fontSize = 13.sp)
