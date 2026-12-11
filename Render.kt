@@ -29,7 +29,7 @@ object Render {
         val u = min(w, h) / 900f
         fun sx(x: Float) = x * s + ox
         fun sy(y: Float) = y * s + oy
-        c.drawColor(Color.WHITE)
+        c.drawRect(0f, 0f, w, h, paint(Color.WHITE))
         if (s >= 14f) {
             val gp = paint(0xFFE3E8EC.toInt(), Paint.Style.STROKE, 1f)
             var x = floor(-ox / s); while (x * s + ox <= w) { c.drawLine(x * s + ox, 0f, x * s + ox, h, gp); x += 1f }
