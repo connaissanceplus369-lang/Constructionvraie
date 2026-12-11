@@ -23,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -284,7 +285,7 @@ fun App() {
 
 @Composable
 fun Scene(p: Project, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, modifier: Modifier, onGesture: (Offset, Float) -> Unit = { _, _ -> }) {
-    Canvas(modifier.pointerInput(Unit) { detectTransformGestures { _, pan, z, _ -> onGesture(pan, z) } }) {
+    Canvas(modifier.clipToBounds().pointerInput(Unit) { detectTransformGestures { _, pan, z, _ -> onGesture(pan, z) } }) {
         drawIntoCanvas { Render.view3d(it.nativeCanvas, p, size.width, size.height, yaw, pitch, zoom, ortho) }
     }
 }
@@ -305,7 +306,7 @@ fun PlanEditor(p: Project, tool: Tool) {
 
     Box(Modifier.fillMaxSize()) {
         Canvas(
-            Modifier.fillMaxSize().onSizeChanged { vs = it }.pointerInput(tool) {
+            Modifier.fillMaxSize().clipToBounds().onSizeChanged { vs = it }.pointerInput(tool) {
                 when (tool) {
                     Tool.PAN -> detectTransformGestures { centroid, pan, z, _ ->
                         val ns = (scale * z).coerceIn(15f, 300f)
