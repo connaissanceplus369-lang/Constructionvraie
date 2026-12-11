@@ -25,7 +25,7 @@ object Render {
     }
 
     // ------------------------------------------------------------------ PLAN 2D
-    fun plan(c: Canvas, p: Project, w: Float, h: Float, s: Float, ox: Float, oy: Float, draft: Wall? = null, sel: Sel? = null) {
+    fun plan(c: Canvas, p: Project, w: Float, h: Float, s: Float, ox: Float, oy: Float, draft: List<Wall> = emptyList(), sel: Sel? = null) {
         val u = min(w, h) / 900f
         fun sx(x: Float) = x * s + ox
         fun sy(y: Float) = y * s + oy
@@ -39,6 +39,20 @@ object Render {
             moveTo(sx(f[0]), sy(f[1])); lineTo(sx(f[2]), sy(f[3])); lineTo(sx(f[4]), sy(f[5])); lineTo(sx(f[6]), sy(f[7])); close()
         }
         val hi = paint(0xFF1E88E5.toInt(), Paint.Style.STROKE, 3.5f * u)
+        val ap = paint(0xFF37474F.toInt()).apply { textSize = 22f * u; textAlign = Paint.Align.CENTER }
+        for (sl in p.slabs) {
+            if (sl.pts.size < 3) continue
+            val path = Path().apply {
+                sl.pts.forEachIndexed { i, pt -> if (i == 0) moveTo(sx(pt.first), sy(pt.second)) else lineTo(sx(pt.first), sy(pt.second)) }
+                close()
+            }
+            val bc = sl.mat.base
+            c.drawPath(path, paint(Color.argb(110, Color.red(bc), Color.green(bc), Color.blue(bc))))
+            c.drawPath(path, paint(0xFF607D8B.toInt(), Paint.Style.STROKE, 2f * u))
+            if (sel == Sel.S(sl.id)) c.drawPath(path, hi)
+            val mx = sl.pts.map { it.first }.average().toFloat(); val my = sl.pts.map { it.second }.average().toFloat()
+            c.drawText("Dalle %.1f m²".format(polyArea(sl.pts)), sx(mx), sy(my), ap)
+        }
         for (wl in p.walls) {
             c.drawPath(quad(corners(wl)), paint(dark(wl.mat.base, 0.45f)))
             if (sel == Sel.W(wl.id)) c.drawPath(quad(corners(wl)), hi)
@@ -87,7 +101,7 @@ object Render {
             c.drawText("%.2f m".format(wl.len), sx(mx), sy(my) + 8f * u, tp)
         }
         p.walls.forEach { label(it) }
-        draft?.let { c.drawPath(quad(corners(it)), paint(0x881E88E5.toInt())); label(it) }
+        for (d in draft) { c.drawPath(quad(corners(d)), paint(0x881E88E5.toInt())); label(d) }
     }
 
     // ------------------------------------------------------------------ 3D
@@ -168,6 +182,60 @@ object Render {
         if (r.type == RoofType.HIP) { fascia(pt(a0, b1, zt), pt(a0, b0, zt), b1 - b0); fascia(pt(a1, b0, zt), pt(a1, b1, zt), b1 - b0) }
     }
 
+    private fun triSign(p: Pair<Float, Float>, a: Pair<Float, Float>, b: Pair<Float, Float>) =
+        (p.first - b.first) * (a.second - b.second) - (a.first - b.first) * (p.second - b.second)
+
+    private fun inTri(p: Pair<Float, Float>, a: Pair<Float, Float>, b: Pair<Float, Float>, c: Pair<Float, Float>): Boolean {
+        val d1 = triSign(p, a, b); val d2 = triSign(p, b, c); val d3 = triSign(p, c, a)
+        return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0))
+    }
+
+    /** Triangulation par découpe d'oreilles (polygone simple). */
+    private fun triangulate(p: List<Pair<Float, Float>>): List<IntArray> {
+        val n = p.size
+        if (n < 3) return emptyList()
+        val idx = (0 until n).toMutableList()
+        var area = 0f
+        for (i in 0 until n) { val j = (i + 1) % n; area += p[i].first * p[j].second - p[j].first * p[i].second }
+        if (area < 0) idx.reverse()
+        val out = ArrayList<IntArray>()
+        var guard = 0
+        while (idx.size > 3 && guard++ < 2000) {
+            var clipped = false
+            for (k in idx.indices) {
+                val a = idx[(k + idx.size - 1) % idx.size]; val b = idx[k]; val c = idx[(k + 1) % idx.size]
+                val cross = (p[b].first - p[a].first) * (p[c].second - p[a].second) - (p[b].second - p[a].second) * (p[c].first - p[a].first)
+                if (cross <= 1e-6f) continue
+                var hit = false
+                for (m in idx) { if (m == a || m == b || m == c) continue; if (inTri(p[m], p[a], p[b], p[c])) { hit = true; break } }
+                if (hit) continue
+                out.add(intArrayOf(a, b, c)); idx.removeAt(k); clipped = true; break
+            }
+            if (!clipped) break
+        }
+        if (idx.size == 3) out.add(intArrayOf(idx[0], idx[1], idx[2]))
+        return out
+    }
+
+    private fun addSlab(f: MutableList<Face>, sl: Slab) {
+        val z0 = sl.z; val z1 = sl.z + sl.t
+        val bias = if (sl.z <= 0.3f) 800f else 0f
+        val pts = sl.pts
+        for (t in triangulate(pts)) {
+            val a = pts[t[0]]; val b = pts[t[1]]; val c = pts[t[2]]
+            f += Face(listOf(W(a.first, a.second, z1), W(b.first, b.second, z1), W(c.first, c.second, z1)), bias = bias, mat = sl.mat,
+                uv = floatArrayOf(a.first, a.second, b.first, b.second, c.first, c.second), tint = sl.tint)
+        }
+        var acc = 0f
+        for (i in pts.indices) {
+            val a = pts[i]; val b = pts[(i + 1) % pts.size]
+            val len = hypot(b.first - a.first, b.second - a.second)
+            f += Face(listOf(W(a.first, a.second, z0), W(b.first, b.second, z0), W(b.first, b.second, z1), W(a.first, a.second, z1)), bias = bias, mat = sl.mat,
+                uv = floatArrayOf(acc, z0, acc + len, z0, acc + len, z1, acc, z1), tint = sl.tint)
+            acc += len
+        }
+    }
+
     private fun buildFaces(p: Project, b: FloatArray): List<Face> {
         val f = ArrayList<Face>()
         val g = 4f
@@ -212,6 +280,7 @@ object Render {
             shadow(f, c, col.h)
             prism(f, c, floatArrayOf(0f, col.size, col.size, 0f), floatArrayOf(0f, 0f, col.size, col.size), 0f, col.h, col.mat, col.tint)
         }
+        for (sl in p.slabs) if (sl.pts.size >= 3) addSlab(f, sl)
         roofFaces(f, p, b, p.walls.maxOfOrNull { it.h } ?: 2.5f)
         return f
     }
