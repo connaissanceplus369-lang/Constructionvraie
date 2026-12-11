@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -193,7 +194,11 @@ fun App() {
     BackHandler(enabled = tab != 0) { tab = 0 }
 
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        Text("Construction Vraie", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.ic_launcher), null, Modifier.size(34.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Conception de Plan", style = MaterialTheme.typography.titleMedium)
+        }
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(onClick = { project.undo() }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("↶ Retour", fontSize = 13.sp) }
             Button(

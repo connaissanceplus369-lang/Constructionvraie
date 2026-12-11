@@ -12,6 +12,8 @@ jobs:
           mkdir -p proj/src/main/java/com/archiplan
           cp *.kt proj/src/main/java/com/archiplan/
           cp AndroidManifest.xml proj/src/main/
+          mkdir -p proj/src/main/res/drawable-nodpi
+          cp ic_launcher.png proj/src/main/res/drawable-nodpi/
           cp build.gradle settings.gradle gradle.properties proj/
       - uses: actions/setup-java@v4
         with:

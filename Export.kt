@@ -46,7 +46,7 @@ object Export {
             val pg = doc.startPage(PdfDocument.PageInfo.Builder(pw, ph, i + 1).create())
             val c = pg.canvas
             c.drawColor(Color.WHITE)
-            c.drawText("Construction Vraie – $title", 30f, 34f, tp)
+            c.drawText("Conception de Plan – $title", 30f, 34f, tp)
             c.save(); c.translate(0f, 50f); c.clipRect(0f, 0f, pw.toFloat(), ph - 50f)
             draw(c, pw.toFloat(), ph - 50f)
             c.restore()
