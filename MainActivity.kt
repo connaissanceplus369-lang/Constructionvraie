@@ -131,9 +131,24 @@ fun OpeningPanel(o: Opening, onChange: (Opening) -> Unit) {
 }
 
 @Composable
-fun PropsPanel(p: Project, tool: Tool) {
+fun SlabPanel(sl: Slab, onChange: (Slab) -> Unit) {
+    LabeledSlider("Épaisseur", sl.t, 0.05f..0.5f, { "${(it * 100).roundToInt()} cm" }) { onChange(sl.copy(t = it)) }
+    LabeledSlider("Niveau (bas)", sl.z, 0f..6f, { "%.2f m".format(it) }) { onChange(sl.copy(z = it)) }
+    Text("Matériau", fontSize = 12.sp); MatRow(SLAB_MATS, sl.mat) { onChange(sl.copy(mat = it)) }
+    Text("Couleur", fontSize = 12.sp); TintRow(sl.tint) { onChange(sl.copy(tint = it)) }
+}
+
+@Composable
+fun FormeRow(sel: Forme, onPick: (Forme) -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Forme.values().forEach { f -> Chip(f.label, sel == f) { onPick(f) } }
+    }
+}
+
+@Composable
+fun PropsPanel(p: Project, tool: Tool, forme: Forme, onForme: (Forme) -> Unit) {
     val sel = p.sel
-    if (sel == null && tool !in listOf(Tool.WALL, Tool.COLUMN, Tool.DOOR, Tool.WINDOW)) return
+    if (sel == null && tool !in listOf(Tool.WALL, Tool.SHAPE, Tool.SLAB, Tool.COLUMN, Tool.DOOR, Tool.WINDOW)) return
     @Composable fun header(title: String, deletable: Boolean) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), fontSize = 14.sp)
@@ -145,7 +160,10 @@ fun PropsPanel(p: Project, tool: Tool) {
             sel is Sel.W -> p.walls.firstOrNull { it.id == sel.id }?.let { header("Mur sélectionné", true); WallPanel(it) { n -> p.updateWall(n) } }
             sel is Sel.O -> p.openings.firstOrNull { it.id == sel.id }?.let { header(if (it.type == OType.DOOR) "Porte sélectionnée" else "Fenêtre sélectionnée", true); OpeningPanel(it) { n -> p.updateOpening(n) } }
             sel is Sel.C -> p.columns.firstOrNull { it.id == sel.id }?.let { header("Poteau sélectionné", true); ColumnPanel(it) { n -> p.updateColumn(n) } }
-            tool == Tool.WALL -> { header("Style des nouveaux murs", false); WallPanel(p.tplWall) { p.tplWall = it } }
+            sel is Sel.S -> p.slabs.firstOrNull { it.id == sel.id }?.let { header("Dalle sélectionnée", true); SlabPanel(it) { n -> p.updateSlab(n) } }
+            tool == Tool.WALL -> { header("Style des nouveaux murs (tracez au doigt)", false); WallPanel(p.tplWall) { p.tplWall = it } }
+            tool == Tool.SHAPE -> { header("Forme en murs : choisissez puis tracez", false); FormeRow(forme, onForme); WallPanel(p.tplWall) { p.tplWall = it } }
+            tool == Tool.SLAB -> { header("Dalle : choisissez la forme puis tracez", false); FormeRow(forme, onForme); SlabPanel(p.tplSlab) { p.tplSlab = it } }
             tool == Tool.COLUMN -> { header("Style des nouveaux poteaux", false); ColumnPanel(p.tplCol) { p.tplCol = it } }
             tool == Tool.DOOR -> { header("Style des nouvelles portes", false); OpeningPanel(p.tplDoor) { p.tplDoor = it } }
             tool == Tool.WINDOW -> { header("Style des nouvelles fenêtres", false); OpeningPanel(p.tplWin) { p.tplWin = it } }
@@ -185,6 +203,7 @@ fun App() {
     val project = remember { Project() }
     var tab by remember { mutableIntStateOf(0) }
     var tool by remember { mutableStateOf(Tool.WALL) }
+    var forme by remember { mutableStateOf(Forme.RECT) }
     var yaw by remember { mutableFloatStateOf(0.6f) }
     var pitch by remember { mutableFloatStateOf(0.5f) }
     var zoom by remember { mutableFloatStateOf(1f) }
@@ -246,7 +265,7 @@ fun App() {
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
-                0 -> PlanEditor(project, tool)
+                0 -> PlanEditor(project, tool, forme)
                 1 -> Column(Modifier.fillMaxSize()) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Toit", Modifier.weight(1f))
@@ -273,10 +292,10 @@ fun App() {
             }
         }
         if (tab == 0) {
-            PropsPanel(project, tool)
+            PropsPanel(project, tool, forme) { forme = it }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Tool.values().forEach { t ->
-                    Chip(t.label, tool == t) { tool = t; if (t != Tool.SELECT) project.sel = null }
+                    Chip(t.label, tool == t) { tool = t; if (t != Tool.SELECT && t != Tool.MOVE) project.sel = null }
                 }
             }
         }
@@ -291,11 +310,14 @@ fun Scene(p: Project, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, mod
 }
 
 @Composable
-fun PlanEditor(p: Project, tool: Tool) {
+fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
     val ctx = LocalContext.current
     var scale by remember { mutableFloatStateOf(70f) }
     var off by remember { mutableStateOf(Offset(60f, 60f)) }
-    var draft by remember { mutableStateOf<Wall?>(null) }
+    var draft by remember { mutableStateOf<List<Wall>>(emptyList()) }
+    var draftPts by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
+    var anchor by remember { mutableStateOf(Offset.Zero) }
+    var moving by remember { mutableStateOf(false) }
     var vs by remember { mutableStateOf(IntSize.Zero) }
     fun toW(o: Offset) = Offset((o.x - off.x) / scale, (o.y - off.y) / scale)
     fun zoomBy(f: Float) {
@@ -303,10 +325,18 @@ fun PlanEditor(p: Project, tool: Tool) {
         val ns = (scale * f).coerceIn(15f, 300f)
         off = c - (c - off) * (ns / scale); scale = ns
     }
+    fun outline(pts: List<Pair<Float, Float>>, base: Wall): List<Wall> {
+        val res = ArrayList<Wall>()
+        for (i in pts.indices) {
+            val a = pts[i]; val b = pts[(i + 1) % pts.size]
+            res.add(base.copy(id = 0, ax = a.first, ay = a.second, bx = b.first, by = b.second))
+        }
+        return res
+    }
 
     Box(Modifier.fillMaxSize()) {
         Canvas(
-            Modifier.fillMaxSize().clipToBounds().onSizeChanged { vs = it }.pointerInput(tool) {
+            Modifier.fillMaxSize().clipToBounds().onSizeChanged { vs = it }.pointerInput(tool, forme) {
                 when (tool) {
                     Tool.PAN -> detectTransformGestures { centroid, pan, z, _ ->
                         val ns = (scale * z).coerceIn(15f, 300f)
@@ -316,19 +346,53 @@ fun PlanEditor(p: Project, tool: Tool) {
                     Tool.WALL -> detectDragGestures(
                         onDragStart = { o ->
                             val w = toW(o); val (x, y) = p.snap(w.x, w.y)
-                            draft = p.tplWall.copy(id = 0, ax = x, ay = y, bx = x, by = y)
+                            draft = listOf(p.tplWall.copy(id = 0, ax = x, ay = y, bx = x, by = y))
                         },
                         onDrag = { ch, _ ->
                             ch.consume()
-                            val d = draft ?: return@detectDragGestures
+                            val d = draft.firstOrNull() ?: return@detectDragGestures
                             val w = toW(ch.position)
                             var (x, y) = p.snap(w.x, w.y)
                             if (abs(x - d.ax) < 0.15f) x = d.ax
                             if (abs(y - d.ay) < 0.15f) y = d.ay
-                            draft = d.copy(bx = x, by = y)
+                            draft = listOf(d.copy(bx = x, by = y))
                         },
-                        onDragEnd = { draft?.let { if (it.len > 0.1f) p.addWall(it) }; draft = null },
-                        onDragCancel = { draft = null }
+                        onDragEnd = { draft.firstOrNull()?.let { if (it.len > 0.1f) p.addWall(it) }; draft = emptyList() },
+                        onDragCancel = { draft = emptyList() }
+                    )
+                    Tool.SHAPE, Tool.SLAB -> detectDragGestures(
+                        onDragStart = { o ->
+                            val w = toW(o); val (x, y) = p.snap(w.x, w.y)
+                            anchor = Offset(x, y); draftPts = emptyList(); draft = emptyList()
+                        },
+                        onDrag = { ch, _ ->
+                            ch.consume()
+                            val w = toW(ch.position); val (x, y) = p.snap(w.x, w.y)
+                            val pts = formePoints(forme, anchor.x, anchor.y, x, y)
+                            draftPts = pts
+                            draft = outline(pts, if (tool == Tool.SHAPE) p.tplWall else p.tplWall.copy(t = 0.06f))
+                        },
+                        onDragEnd = {
+                            val pts = draftPts
+                            if (pts.size >= 3) {
+                                val bw = pts.maxOf { it.first } - pts.minOf { it.first }
+                                val bh = pts.maxOf { it.second } - pts.minOf { it.second }
+                                if (bw >= 0.3f && bh >= 0.3f) {
+                                    if (tool == Tool.SHAPE) p.addWalls(outline(pts, p.tplWall)) else p.addSlab(pts)
+                                }
+                            }
+                            draft = emptyList(); draftPts = emptyList()
+                        },
+                        onDragCancel = { draft = emptyList(); draftPts = emptyList() }
+                    )
+                    Tool.MOVE -> detectDragGestures(
+                        onDragStart = { o -> val w = toW(o); moving = p.moveBegin(w.x, w.y) },
+                        onDrag = { ch, drag ->
+                            ch.consume()
+                            if (moving) { val w = toW(ch.position); p.moveTo(w.x, w.y) } else off = off + drag
+                        },
+                        onDragEnd = { moving = false },
+                        onDragCancel = { moving = false }
                     )
                     else -> detectTapGestures { o ->
                         val w = toW(o)
