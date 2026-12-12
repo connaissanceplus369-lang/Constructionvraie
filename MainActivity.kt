@@ -15,6 +15,12 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -38,6 +44,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -49,23 +56,100 @@ class MainActivity : ComponentActivity() {
 }
 
 // ---------------------------------------------------------------- composants de réglage
+private val NUM_RE = Regex("""^(-?\d+(?:[.,]\d+)?)\s*(cm|m|°)$""")
+
 @Composable
 fun LabeledSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, fmt: (Float) -> String, onChange: (Float) -> Unit) {
+    val shown = fmt(value)
+    val m = NUM_RE.find(shown)
+    val unit = m?.groupValues?.get(2) ?: ""
+    val scale = if (unit == "cm") 100f else 1f
+    var editing by remember { mutableStateOf(false) }
+    var text by remember { mutableStateOf("") }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.width(100.dp), fontSize = 13.sp)
+        Text(label, Modifier.width(96.dp), fontSize = 13.sp)
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = { onChange((it * 100).roundToInt() / 100f) },
             valueRange = range, modifier = Modifier.weight(1f)
         )
-        Text(fmt(value), Modifier.width(60.dp), fontSize = 13.sp)
+        if (m != null) {
+            BasicTextField(
+                value = if (editing) text else m.groupValues[1],
+                onValueChange = { t ->
+                    text = t
+                    val v = t.replace(',', '.').toFloatOrNull()
+                    if (v != null && v >= 0f) onChange(v / scale)
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                textStyle = TextStyle(fontSize = 13.sp, color = Color.Black),
+                modifier = Modifier.width(60.dp).border(1.dp, Color.Gray, RoundedCornerShape(4.dp))
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                    .onFocusChanged { st -> editing = st.isFocused; if (st.isFocused) text = m.groupValues[1] }
+            )
+            Text(unit, Modifier.width(24.dp).padding(start = 2.dp), fontSize = 12.sp)
+        } else {
+            Text(shown, Modifier.width(84.dp), fontSize = 13.sp)
+        }
     }
 }
 
 @Composable
-fun btnColors(sel: Boolean) =
-    if (sel) ButtonDefaults.buttonColors(containerColor = Color(0xFF0D2A6B), contentColor = Color.White)
-    else ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD54F), contentColor = Color.Black)
+fun NumBox(text: String, onText: (String) -> Unit) {
+    BasicTextField(
+        value = text, onValueChange = onText, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        textStyle = TextStyle(fontSize = 14.sp, color = Color.Black),
+        modifier = Modifier.width(58.dp).border(1.dp, Color.Gray, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 8.dp)
+    )
+}
+
+@Composable
+fun CutRow(title: String, defaultTxt: String, labels: Pair<String, String>, onCut: (Float, Boolean) -> String) {
+    val ctx = LocalContext.current
+    var txt by remember { mutableStateOf(defaultTxt) }
+    fun act(second: Boolean) {
+        val v = txt.replace(',', '.').toFloatOrNull()
+        val msg = if (v == null || v <= 0f) "Entrez une mesure en mètres" else onCut(v, second)
+        Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+    }
+    Text(title, fontSize = 12.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        NumBox(txt) { txt = it }
+        Text("m", fontSize = 13.sp)
+        Button(onClick = { act(false) }, colors = btnColors(true), contentPadding = PaddingValues(horizontal = 10.dp)) { Text(labels.first, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+        Button(onClick = { act(true) }, colors = btnColors(true), contentPadding = PaddingValues(horizontal = 10.dp)) { Text(labels.second, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+    }
+}
+
+@Composable
+fun ShapeSizeRow(p: Project, tool: Tool, forme: Forme) {
+    val ctx = LocalContext.current
+    var wTxt by remember { mutableStateOf("4") }
+    var dTxt by remember { mutableStateOf("3") }
+    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(if (forme == Forme.LINE) "Longueur" else "Largeur", fontSize = 13.sp)
+        NumBox(wTxt) { wTxt = it }
+        if (forme != Forme.LINE) { Text("× Profondeur", fontSize = 13.sp); NumBox(dTxt) { dTxt = it } }
+        Text("m", fontSize = 13.sp)
+        Button(
+            onClick = {
+                val w = wTxt.replace(',', '.').toFloatOrNull() ?: 0f
+                val d = if (forme == Forme.LINE) 0f else (dTxt.replace(',', '.').toFloatOrNull() ?: 0f)
+                if (w < 0.2f || (forme != Forme.LINE && d < 0.2f)) {
+                    Toast.makeText(ctx, "Entrez des dimensions valides", Toast.LENGTH_SHORT).show()
+                } else {
+                    val x0 = ((p.viewCenter.first - w / 2) * 10).roundToInt() / 10f
+                    val y0 = ((p.viewCenter.second - d / 2) * 10).roundToInt() / 10f
+                    val pts = formePoints(forme, x0, y0, x0 + w, y0 + d)
+                    if (tool == Tool.WALL) p.addWalls(p.outlineWalls(pts, p.tplWall, forme != Forme.LINE)) else p.addSlab(pts)
+                }
+            },
+            colors = btnColors(true), contentPadding = PaddingValues(horizontal = 10.dp)
+        ) { Text("Créer au centre", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+    }
+}
 
 @Composable
 fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
@@ -105,22 +189,29 @@ fun TintRow(sel: Int, onPick: (Int) -> Unit) {
 }
 
 @Composable
-fun WallPanel(w: Wall, onLength: ((Float) -> Unit)? = null, onChange: (Wall) -> Unit) {
+fun WallPanel(w: Wall, p: Project? = null, onChange: (Wall) -> Unit) {
     Text("Catégorie de mur", fontSize = 12.sp)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         WallCat.values().forEach { c ->
             Chip(c.label, w.cat == c) { onChange(w.copy(cat = c, t = c.t, h = c.h, mat = c.mat, chainH = c.chainH)) }
         }
     }
-    if (onLength != null && w.len > 0.01f) {
-        LabeledSlider("Longueur", w.len, 0.3f..30f, { "%.2f m".format(it) }) { onLength(it) }
+    if (p != null && w.len > 0.01f) {
+        LabeledSlider("Longueur", w.len, 0.3f..30f, { "%.2f m".format(it) }) { p.setWallLength(w.id, it) }
+        LabeledSlider("Angle du mur", p.wallAngle(w), 0f..360f, { "${it.roundToInt()}°" }) { p.setWallAngle(w.id, it) }
+        for (cn in p.cornerAngles(w)) {
+            LabeledSlider(if (cn.atEnd) "Angle coin fin" else "Angle coin début", cn.angle, 10f..170f, { "${it.roundToInt()}°" }) { p.setCornerAngle(w.id, cn.atEnd, it) }
+        }
+    }
+    if (p != null && w.len > 0.5f) {
+        CutRow("Couper le mur à une mesure", "%.1f".format(w.len / 2), "depuis le début" to "depuis la fin") { v, fromEnd -> p.cutWall(w.id, v, fromEnd) }
     }
     LabeledSlider("Épaisseur", w.t, 0.05f..0.50f, { "${(it * 100).roundToInt()} cm" }) { onChange(w.copy(t = it)) }
     LabeledSlider("Hauteur", w.h, 0.3f..6f, { "%.2f m".format(it) }) { onChange(w.copy(h = it)) }
     Text("Matériau", fontSize = 12.sp); MatRow(WALL_MATS, w.mat) { onChange(w.copy(mat = it)) }
     Text("Couleur", fontSize = 12.sp); TintRow(w.tint) { onChange(w.copy(tint = it)) }
-    LabeledSlider("Chaînage haut", w.chainH, 0f..0.5f, { if (it < 0.01f) "aucun" else "${(it * 100).roundToInt()} cm" }) { onChange(w.copy(chainH = it)) }
-    LabeledSlider("Chaînage bas", w.chainBotH, 0f..0.5f, { if (it < 0.01f) "aucun" else "${(it * 100).roundToInt()} cm" }) { onChange(w.copy(chainBotH = it)) }
+    LabeledSlider("Chaînage haut", w.chainH, 0f..0.5f, { "${(it * 100).roundToInt()} cm" }) { onChange(w.copy(chainH = it)) }
+    LabeledSlider("Chaînage bas", w.chainBotH, 0f..0.5f, { "${(it * 100).roundToInt()} cm" }) { onChange(w.copy(chainBotH = it)) }
     if (w.chainH > 0.01f || w.chainBotH > 0.01f) {
         LabeledSlider("Saillie chaînage", w.chainExtra, 0f..0.10f, { "${(it * 100).roundToInt()} cm" }) { onChange(w.copy(chainExtra = it)) }
         MatRow(STRUCT_MATS, w.chainMat) { onChange(w.copy(chainMat = it)) }
@@ -170,11 +261,14 @@ fun OpeningPanel(o: Opening, onChange: (Opening) -> Unit) {
 }
 
 @Composable
-fun SlabPanel(sl: Slab, onChange: (Slab) -> Unit) {
+fun SlabPanel(sl: Slab, p: Project? = null, onChange: (Slab) -> Unit) {
     LabeledSlider("Épaisseur", sl.t, 0.05f..0.5f, { "${(it * 100).roundToInt()} cm" }) { onChange(sl.copy(t = it)) }
     LabeledSlider("Niveau (bas)", sl.z, 0f..6f, { "%.2f m".format(it) }) { onChange(sl.copy(z = it)) }
     Text("Matériau", fontSize = 12.sp); MatRow(SLAB_MATS, sl.mat) { onChange(sl.copy(mat = it)) }
     Text("Couleur", fontSize = 12.sp); TintRow(sl.tint) { onChange(sl.copy(tint = it)) }
+    if (p != null && sl.pts.size >= 3) {
+        CutRow("Couper la dalle à une mesure", "1", "verticale (depuis la gauche)" to "horizontale (depuis le haut)") { v, horizontal -> p.cutSlab(sl.id, v, !horizontal) }
+    }
 }
 
 @Composable
@@ -185,9 +279,46 @@ fun FormeRow(sel: Forme, options: List<Forme>, onPick: (Forme) -> Unit) {
 }
 
 @Composable
+fun SelectHint(p: Project) {
+    Text("Touchez des éléments pour les sélectionner (plusieurs possible). Retouchez-en un pour le retirer.", fontSize = 13.sp)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { p.selectAll() }, colors = btnColors(true)) { Text("Tout sélectionner", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+        Button(onClick = { p.toggleSel(null) }, colors = btnColors(false)) { Text("Aucun", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+    }
+}
+
+@Composable
+fun MultiPanel(p: Project) {
+    val ctx = LocalContext.current
+    val ws = p.multi.filterIsInstance<Sel.W>().mapNotNull { s -> p.walls.firstOrNull { it.id == s.id } }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("${p.multi.size} éléments sélectionnés", Modifier.weight(1f), fontSize = 14.sp)
+        TextButton(onClick = { p.toggleSel(null) }) { Text("Aucun") }
+        TextButton(onClick = { p.deleteSel() }) { Text("Supprimer tout") }
+    }
+    if (ws.size == 2) {
+        Button(
+            onClick = { Toast.makeText(ctx, p.joinWalls(ws[0].id, ws[1].id), Toast.LENGTH_LONG).show() },
+            modifier = Modifier.fillMaxWidth().height(48.dp), colors = btnColors(true)
+        ) { Text("Joindre les 2 murs", fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+    } else {
+        Text("Sélectionnez exactement 2 murs pour les joindre (coin ou T).", fontSize = 12.sp)
+    }
+    if (ws.isNotEmpty()) {
+        Text("Modifier les ${ws.size} murs sélectionnés", fontSize = 13.sp)
+        WallPanel(ws.first()) { n ->
+            ws.forEach { w ->
+                p.updateWall(w.copy(cat = n.cat, t = n.t, h = n.h, mat = n.mat, tint = n.tint, chainH = n.chainH,
+                    chainBotH = n.chainBotH, chainExtra = n.chainExtra, chainMat = n.chainMat))
+            }
+        }
+    }
+}
+
+@Composable
 fun PropsPanel(p: Project, tool: Tool, forme: Forme, onForme: (Forme) -> Unit) {
     val sel = p.sel
-    if (sel == null && tool !in listOf(Tool.WALL, Tool.SLAB, Tool.COLUMN, Tool.DOOR, Tool.WINDOW)) return
+    if (sel == null && tool !in listOf(Tool.SELECT, Tool.WALL, Tool.SLAB, Tool.COLUMN, Tool.DOOR, Tool.WINDOW)) return
     @Composable fun header(title: String, deletable: Boolean) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), fontSize = 14.sp)
@@ -196,20 +327,25 @@ fun PropsPanel(p: Project, tool: Tool, forme: Forme, onForme: (Forme) -> Unit) {
     }
     Column(Modifier.fillMaxWidth().heightIn(max = 230.dp).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp)) {
         when {
+            p.multi.size >= 2 -> MultiPanel(p)
             sel is Sel.W -> p.walls.firstOrNull { it.id == sel.id }?.let { wl ->
-                header("Mur sélectionné", true); WallPanel(wl, { v -> p.setWallLength(wl.id, v) }) { n -> p.updateWall(n) }
+                header("Mur sélectionné", true); WallPanel(wl, p) { n -> p.updateWall(n) }
             }
             sel is Sel.O -> p.openings.firstOrNull { it.id == sel.id }?.let { header(if (it.type == OType.DOOR) "Porte sélectionnée" else "Fenêtre sélectionnée", true); OpeningPanel(it) { n -> p.updateOpening(n) } }
             sel is Sel.C -> p.columns.firstOrNull { it.id == sel.id }?.let { header("Poteau sélectionné", true); ColumnPanel(it) { n -> p.updateColumn(n) } }
-            sel is Sel.S -> p.slabs.firstOrNull { it.id == sel.id }?.let { header("Dalle sélectionnée", true); SlabPanel(it) { n -> p.updateSlab(n) } }
+            sel is Sel.S -> p.slabs.firstOrNull { it.id == sel.id }?.let { header("Dalle sélectionnée", true); SlabPanel(it, p) { n -> p.updateSlab(n) } }
+            tool == Tool.SELECT -> SelectHint(p)
             tool == Tool.WALL -> {
                 header("Mur : choisissez la forme puis tracez au doigt", false)
                 FormeRow(forme, Forme.values().toList(), onForme)
+                Chip("Équerre auto 90° : " + (if (p.squareOn) "oui" else "non"), p.squareOn) { p.squareOn = !p.squareOn }
+                ShapeSizeRow(p, tool, forme)
                 WallPanel(p.tplWall) { p.tplWall = it }
             }
             tool == Tool.SLAB -> {
                 header("Dalle : choisissez la forme puis tracez", false)
                 FormeRow(forme, Forme.values().filter { it != Forme.LINE }, onForme)
+                ShapeSizeRow(p, tool, forme)
                 SlabPanel(p.tplSlab) { p.tplSlab = it }
             }
             tool == Tool.COLUMN -> { header("Style des nouveaux poteaux", false); ColumnPanel(p.tplCol) { p.tplCol = it } }
@@ -369,6 +505,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
     var draftPts by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
     var anchor by remember { mutableStateOf(Offset.Zero) }
     var moving by remember { mutableStateOf(false) }
+    var square by remember { mutableStateOf(false) }
     var vs by remember { mutableStateOf(IntSize.Zero) }
     fun toW(o: Offset) = Offset((o.x - off.x) / scale, (o.y - off.y) / scale)
     fun zoomBy(f: Float) {
@@ -403,10 +540,16 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
                             ch.consume()
                             val w = toW(ch.position)
                             var (x, y) = p.snap(w.x, w.y)
+                            var sq = false
                             if (forme == Forme.LINE) {
-                                if (abs(x - anchor.x) < 0.15f) x = anchor.x
-                                if (abs(y - anchor.y) < 0.15f) y = anchor.y
+                                val ss = if (p.squareOn) p.squareSnap(anchor.x, anchor.y, x, y) else null
+                                if (ss != null) { x = ss.first; y = ss.second; sq = ss.third }
+                                if (ss == null) {
+                                    if (abs(x - anchor.x) < 0.15f) x = anchor.x
+                                    if (abs(y - anchor.y) < 0.15f) y = anchor.y
+                                }
                             }
+                            square = sq
                             val pts = formePoints(forme, anchor.x, anchor.y, x, y)
                             draftPts = pts
                             draft = if (tool == Tool.WALL) outline(pts, p.tplWall, forme != Forme.LINE)
@@ -422,9 +565,9 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
                             } else if (pts.size >= 3 && bw >= 0.3f && bh >= 0.3f) {
                                 p.addSlab(pts)
                             }
-                            draft = emptyList(); draftPts = emptyList()
+                            draft = emptyList(); draftPts = emptyList(); square = false
                         },
-                        onDragCancel = { draft = emptyList(); draftPts = emptyList() }
+                        onDragCancel = { draft = emptyList(); draftPts = emptyList(); square = false }
                     )
                     Tool.MOVE -> detectDragGestures(
                         onDragStart = { o -> val w = toW(o); moving = p.moveBegin(w.x, w.y) },
@@ -438,7 +581,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
                     else -> detectTapGestures { o ->
                         val w = toW(o)
                         when (tool) {
-                            Tool.SELECT -> p.sel = p.pick(w.x, w.y)
+                            Tool.SELECT -> p.toggleSel(p.pick(w.x, w.y))
                             Tool.COLUMN -> p.addColumn(w.x, w.y)
                             Tool.DOOR -> if (!p.addOpening(w.x, w.y, OType.DOOR)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
                             Tool.WINDOW -> if (!p.addOpening(w.x, w.y, OType.WINDOW)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
@@ -448,7 +591,28 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
                 }
             }
         ) {
-            drawIntoCanvas { Render.plan(it.nativeCanvas, p, size.width, size.height, scale, off.x, off.y, draft, p.sel) }
+            val vc = toW(Offset(size.width / 2f, size.height / 2f))
+            p.viewCenter = vc.x to vc.y
+            drawIntoCanvas { Render.plan(it.nativeCanvas, p, size.width, size.height, scale, off.x, off.y, draft, p.multi) }
+        }
+        if (draftPts.size >= 2 && (tool == Tool.WALL || tool == Tool.SLAB)) {
+            val bw = draftPts.maxOf { it.first } - draftPts.minOf { it.first }
+            val bh = draftPts.maxOf { it.second } - draftPts.minOf { it.second }
+            val th = (p.tplWall.t * 100).roundToInt()
+            val live = if (forme == Forme.LINE && tool == Tool.WALL) {
+                val a = draftPts[0]; val b = draftPts[1]
+                val ang = ((Math.toDegrees(atan2((b.second - a.second).toDouble(), (b.first - a.first).toDouble())) + 360.0) % 360.0).roundToInt()
+                "Longueur %.2f m  ·  Angle %d°  ·  Épaisseur %d cm".format(hypot(bw, bh), ang, th) + (if (square) "  ·  Équerre 90° ✔" else "")
+            } else if (tool == Tool.SLAB) {
+                "Largeur %.2f m × Profondeur %.2f m  ·  Surface %.1f m²".format(bw, bh, polyArea(draftPts))
+            } else {
+                "Largeur %.2f m × Profondeur %.2f m  ·  Épaisseur %d cm".format(bw, bh, th)
+            }
+            Text(
+                live, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+                    .background(Color(0xDD0D2A6B), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp)
+            )
         }
         Column(Modifier.align(Alignment.TopEnd).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedButton(onClick = { zoomBy(1.25f) }) { Text("+") }
