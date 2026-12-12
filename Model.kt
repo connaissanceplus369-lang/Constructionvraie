@@ -8,14 +8,14 @@ import kotlin.math.*
 
 enum class OType { DOOR, WINDOW }
 enum class Tool(val label: String) {
-    SELECT("Sélection"), MOVE("Déplacer"), PAN("Vue"), WALL("Mur"), SHAPE("Forme"), SLAB("Dalle"),
+    SELECT("Sélection"), MOVE("Déplacer"), PAN("Vue"), WALL("Mur"), SLAB("Dalle"),
     COLUMN("Poteau"), DOOR("Porte"), WINDOW("Fenêtre"), ERASE("Gomme")
 }
 enum class Forme(val label: String) {
-    RECT("Rectangle"), SQUARE("Carré"), TRIANGLE("Triangle"), RHOMBUS("Losange"),
+    LINE("Ligne libre"), RECT("Rectangle"), SQUARE("Carré"), TRIANGLE("Triangle"), RHOMBUS("Losange"),
     PENTAGON("Pentagone"), HEXAGON("Hexagone"), CIRCLE("Cercle"), L("Forme en L")
 }
-enum class RoofType(val label: String) { FLAT("Terrasse"), GABLE("2 pentes"), HIP("4 pentes") }
+enum class RoofType(val label: String) { FLAT("Terrasse"), SHED("1 pente"), GABLE("2 pentes"), HIP("4 pentes") }
 
 /** tileM = taille réelle (m) d'une tuile de texture. */
 enum class Mat(val label: String, val base: Int, val tileM: Float) {
@@ -23,20 +23,32 @@ enum class Mat(val label: String, val base: Int, val tileM: Float) {
     BETON("Béton", 0xFFA8A8A4.toInt(), 1f), PIERRE("Pierre", 0xFFC8BBA0.toInt(), 1f),
     BOIS("Bois", 0xFFB27B45.toInt(), 0.5f), ENDUIT("Enduit", 0xFFF0EBE0.toInt(), 1f),
     TUILE("Tuile", 0xFFB5532F.toInt(), 0.6f), ARDOISE("Ardoise", 0xFF4A525A.toInt(), 0.6f),
-    TOLE("Tôle", 0xFF9AA3A8.toInt(), 0.5f), ACIER("Acier", 0xFF6B747C.toInt(), 0.5f),
+    TOLE("Tôle ondulée", 0xFF9AA3A8.toInt(), 0.5f), BAC_ACIER("Bac acier", 0xFF8A9BA8.toInt(), 0.5f), ACIER("Acier", 0xFF6B747C.toInt(), 0.5f),
     PVC("PVC", 0xFFF4F4F2.toInt(), 1f), ALU("Aluminium", 0xFF8C9399.toInt(), 0.5f)
 }
-val WALL_MATS = listOf(Mat.ENDUIT, Mat.BRIQUE, Mat.PARPAING, Mat.BETON, Mat.PIERRE, Mat.BOIS)
+val WALL_MATS = listOf(Mat.ENDUIT, Mat.BRIQUE, Mat.PARPAING, Mat.BETON, Mat.PIERRE, Mat.BOIS, Mat.TOLE)
 val STRUCT_MATS = listOf(Mat.BETON, Mat.BOIS, Mat.ACIER, Mat.PIERRE, Mat.BRIQUE)
 val SLAB_MATS = listOf(Mat.BETON, Mat.BOIS, Mat.PIERRE, Mat.BRIQUE, Mat.ACIER)
-val ROOF_MATS = listOf(Mat.TUILE, Mat.ARDOISE, Mat.TOLE, Mat.BETON, Mat.BOIS)
+val ROOF_MATS = listOf(Mat.TUILE, Mat.ARDOISE, Mat.TOLE, Mat.BAC_ACIER, Mat.BETON, Mat.BOIS)
 val FRAME_MATS = listOf(Mat.BOIS, Mat.PVC, Mat.ALU, Mat.ACIER)
 val TINTS = listOf(0xFFFFFFFF, 0xFFF5E6C8, 0xFFE3C9A0, 0xFFD9A441, 0xFFC46B5A, 0xFFA9BFA0, 0xFFB8D0E6, 0xFF9E9E9E, 0xFF4A4F55).map { it.toInt() }
+
+/** Catégories de mur : préréglages (épaisseur, hauteur, matériau, chaînage haut). */
+enum class WallCat(val label: String, val t: Float, val h: Float, val mat: Mat, val chainH: Float) {
+    PORTEUR("Porteur", 0.20f, 2.8f, Mat.PARPAING, 0.20f),
+    CLOISON("Cloison", 0.10f, 2.5f, Mat.ENDUIT, 0f),
+    FACADE("Façade", 0.25f, 2.8f, Mat.BRIQUE, 0.20f),
+    CLOTURE("Clôture", 0.15f, 2.0f, Mat.PARPAING, 0.15f),
+    SOUTENEMENT("Soutènement", 0.30f, 2.0f, Mat.BETON, 0f),
+    ACROTERE("Acrotère", 0.15f, 0.6f, Mat.BETON, 0f),
+    TOLE("Clôture tôle", 0.05f, 2.0f, Mat.TOLE, 0f)
+}
 
 data class Wall(
     val id: Long, val ax: Float, val ay: Float, val bx: Float, val by: Float,
     val h: Float = 2.5f, val t: Float = 0.2f, val mat: Mat = Mat.ENDUIT, val tint: Int = -1,
-    val chainH: Float = 0f, val chainMat: Mat = Mat.BETON
+    val chainH: Float = 0f, val chainMat: Mat = Mat.BETON,
+    val cat: WallCat = WallCat.PORTEUR, val chainBotH: Float = 0f, val chainExtra: Float = 0.03f
 ) { val len: Float get() = hypot(bx - ax, by - ay) }
 
 data class Opening(
@@ -44,7 +56,7 @@ data class Opening(
     val w: Float, val sill: Float, val h: Float, val mat: Mat, val tint: Int = -1
 )
 
-data class Poteau(val id: Long, val x: Float, val y: Float, val size: Float = 0.3f, val h: Float = 2.5f, val mat: Mat = Mat.BETON, val tint: Int = -1)
+data class Poteau(val id: Long, val x: Float, val y: Float, val size: Float = 0.3f, val depth: Float = 0.3f, val round: Boolean = false, val h: Float = 2.5f, val mat: Mat = Mat.BETON, val tint: Int = -1)
 
 /** Dalle : polygone (points en m), niveau bas z, épaisseur t. */
 data class Slab(val id: Long, val pts: List<Pair<Float, Float>>, val z: Float = 0f, val t: Float = 0.15f, val mat: Mat = Mat.BETON, val tint: Int = -1)
@@ -79,6 +91,7 @@ fun formePoints(f: Forme, ax: Float, ay: Float, bx: Float, by: Float): List<Pair
         r2(cx + rx * cos(a).toFloat()) to r2(cy + ry * sin(a).toFloat())
     }
     return when (f) {
+        Forme.LINE -> listOf(ax to ay, bx to by)
         Forme.RECT, Forme.SQUARE -> listOf(x0 to y0, xe to y0, xe to ye, x0 to ye)
         Forme.TRIANGLE -> listOf(cx to y0, xe to ye, x0 to ye)
         Forme.RHOMBUS -> listOf(cx to y0, xe to cy, cx to ye, x0 to cy)
@@ -169,6 +182,19 @@ class Project {
         return best
     }
 
+    fun setWallLength(id: Long, newLen: Float) {
+        val w = walls.firstOrNull { it.id == id } ?: return
+        val l = w.len.coerceAtLeast(1e-4f)
+        val nx = w.ax + (w.bx - w.ax) / l * newLen
+        val ny = w.ay + (w.by - w.ay) / l * newLen
+        for (o in walls.toList()) {
+            if (o.id == w.id) continue
+            if (hypot(o.ax - w.bx, o.ay - w.by) < 0.01f) updateWall(o.copy(ax = nx, ay = ny))
+            else if (hypot(o.bx - w.bx, o.by - w.by) < 0.01f) updateWall(o.copy(bx = nx, by = ny))
+        }
+        updateWall(w.copy(bx = nx, by = ny))
+    }
+
     fun addOpening(x: Float, y: Float, type: OType): Boolean {
         val (wl, t) = nearestWall(x, y, 0.5f) ?: return false
         val tpl = if (type == OType.DOOR) tplDoor else tplWin
@@ -196,7 +222,7 @@ class Project {
 
     fun pick(x: Float, y: Float): Sel? {
         openings.firstOrNull { op -> opCenter(op)?.let { hypot(x - it.first, y - it.second) < op.w / 2 } ?: false }?.let { return Sel.O(it.id) }
-        columns.firstOrNull { abs(x - it.x) <= it.size / 2 + 0.1f && abs(y - it.y) <= it.size / 2 + 0.1f }?.let { return Sel.C(it.id) }
+        columns.firstOrNull { abs(x - it.x) <= it.size / 2 + 0.1f && abs(y - it.y) <= it.depth / 2 + 0.1f }?.let { return Sel.C(it.id) }
         nearestWall(x, y, 0.35f)?.let { return Sel.W(it.first.id) }
         slabs.lastOrNull { inside(it.pts, x, y) }?.let { return Sel.S(it.id) }
         return null

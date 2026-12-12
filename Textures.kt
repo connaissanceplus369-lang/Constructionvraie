@@ -76,6 +76,12 @@ object Textures {
                     rect(x.toFloat(), 0f, x + 8f, sf, shift(m.base, 14)); rect(x + 8f, 0f, x + 16f, sf, shift(m.base, -14))
                 }
             }
+            Mat.BAC_ACIER -> {
+                for (x in 0 until S step 32) {
+                    rect(x.toFloat(), 0f, x + 20f, sf, m.base)
+                    rect(x + 20f, 0f, x + 32f, sf, shift(m.base, -35)); rect(x + 20f, 0f, x + 23f, sf, shift(m.base, 25))
+                }
+            }
             Mat.ACIER, Mat.ALU -> {
                 c.drawColor(m.base)
                 repeat(70) { val y = r.nextInt(S).toFloat(); rect(0f, y, sf, y + 1f, if (r.nextBoolean()) 0x22000000 else 0x22FFFFFF) }

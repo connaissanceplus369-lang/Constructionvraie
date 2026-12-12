@@ -81,12 +81,13 @@ object Render {
             if (sel == Sel.O(o.id)) c.drawPath(quad(gap), hi)
         }
         for (col in p.columns) {
-            val hs = col.size / 2
-            val r = RectF(sx(col.x - hs), sy(col.y - hs), sx(col.x + hs), sy(col.y + hs))
-            c.drawRect(r, paint(dark(col.mat.base, 0.45f)))
+            val hx = col.size / 2; val hy = col.depth / 2
+            val r = RectF(sx(col.x - hx), sy(col.y - hy), sx(col.x + hx), sy(col.y + hy))
+            val fill = paint(dark(col.mat.base, 0.45f))
+            if (col.round) c.drawOval(r, fill) else c.drawRect(r, fill)
             val xp = paint(Color.WHITE, Paint.Style.STROKE, 1.5f * u)
             c.drawLine(r.left, r.top, r.right, r.bottom, xp); c.drawLine(r.right, r.top, r.left, r.bottom, xp)
-            if (sel == Sel.C(col.id)) c.drawRect(r, hi)
+            if (sel == Sel.C(col.id)) { if (col.round) c.drawOval(r, hi) else c.drawRect(r, hi) }
         }
         if (p.roof.enabled && (p.walls.isNotEmpty())) {
             val b = p.bounds(); val o = p.roof.overhang
@@ -139,6 +140,7 @@ object Render {
         if (!r.enabled) return 0f
         if (r.type == RoofType.FLAT) return r.thick
         val bw = b[2] - b[0] + 2 * r.overhang; val bd = b[3] - b[1] + 2 * r.overhang
+        if (r.type == RoofType.SHED) return (if (r.ridgeX) bd else bw) * tan(Math.toRadians(r.pitch.toDouble())).toFloat()
         val hb = (if (r.ridgeX) bd else bw) / 2
         val d = if (r.type == RoofType.GABLE) hb else min(hb, (if (r.ridgeX) bw else bd) / 2)
         return d * tan(Math.toRadians(r.pitch.toDouble())).toFloat()
@@ -166,7 +168,12 @@ object Render {
         val rise = (if (r.type == RoofType.GABLE) hb else d) * tanP
         val sl = hypot(if (r.type == RoofType.GABLE) hb else d, rise)
         val wm = p.walls.first()
-        if (r.type == RoofType.GABLE) {
+        if (r.type == RoofType.SHED) {
+            val rs = (b1 - b0) * tanP; val sls = hypot(b1 - b0, rs)
+            q(listOf(pt(a0, b0, zt), pt(a1, b0, zt), pt(a1, b1, zt + rs), pt(a0, b1, zt + rs)), floatArrayOf(0f, 0f, la, 0f, la, sls, 0f, sls), r.mat, r.tint)
+            for (a in listOf(a0, a1)) q(listOf(pt(a, b0, zt), pt(a, b1, zt), pt(a, b1, zt + rs)), floatArrayOf(0f, 0f, b1 - b0, 0f, b1 - b0, rs), wm.mat, wm.tint)
+            q(listOf(pt(a0, b1, zt), pt(a1, b1, zt), pt(a1, b1, zt + rs), pt(a0, b1, zt + rs)), floatArrayOf(0f, 0f, la, 0f, la, rs, 0f, rs), wm.mat, wm.tint)
+        } else if (r.type == RoofType.GABLE) {
             q(listOf(pt(a0, b0, zt), pt(a1, b0, zt), pt(a1, bm, zt + rise), pt(a0, bm, zt + rise)), floatArrayOf(0f, 0f, la, 0f, la, sl, 0f, sl), r.mat, r.tint)
             q(listOf(pt(a1, b1, zt), pt(a0, b1, zt), pt(a0, bm, zt + rise), pt(a1, bm, zt + rise)), floatArrayOf(la, 0f, 0f, 0f, 0f, sl, la, sl), r.mat, r.tint)
             for (a in listOf(a0, a1)) q(listOf(pt(a, b0, zt), pt(a, b1, zt), pt(a, bm, zt + rise)), floatArrayOf(0f, 0f, b1 - b0, 0f, hb, rise), wm.mat, wm.tint)
@@ -217,24 +224,24 @@ object Render {
         return out
     }
 
-    private fun addSlab(f: MutableList<Face>, sl: Slab) {
-        val z0 = sl.z; val z1 = sl.z + sl.t
-        val bias = if (sl.z <= 0.3f) 800f else 0f
-        val pts = sl.pts
+    private fun extrude(f: MutableList<Face>, pts: List<Pair<Float, Float>>, z0: Float, z1: Float, mat: Mat, tint: Int, bias: Float) {
         for (t in triangulate(pts)) {
             val a = pts[t[0]]; val b = pts[t[1]]; val c = pts[t[2]]
-            f += Face(listOf(W(a.first, a.second, z1), W(b.first, b.second, z1), W(c.first, c.second, z1)), bias = bias, mat = sl.mat,
-                uv = floatArrayOf(a.first, a.second, b.first, b.second, c.first, c.second), tint = sl.tint)
+            f += Face(listOf(W(a.first, a.second, z1), W(b.first, b.second, z1), W(c.first, c.second, z1)), bias = bias, mat = mat,
+                uv = floatArrayOf(a.first, a.second, b.first, b.second, c.first, c.second), tint = tint)
         }
         var acc = 0f
         for (i in pts.indices) {
             val a = pts[i]; val b = pts[(i + 1) % pts.size]
             val len = hypot(b.first - a.first, b.second - a.second)
-            f += Face(listOf(W(a.first, a.second, z0), W(b.first, b.second, z0), W(b.first, b.second, z1), W(a.first, a.second, z1)), bias = bias, mat = sl.mat,
-                uv = floatArrayOf(acc, z0, acc + len, z0, acc + len, z1, acc, z1), tint = sl.tint)
+            f += Face(listOf(W(a.first, a.second, z0), W(b.first, b.second, z0), W(b.first, b.second, z1), W(a.first, a.second, z1)), bias = bias, mat = mat,
+                uv = floatArrayOf(acc, z0, acc + len, z0, acc + len, z1, acc, z1), tint = tint)
             acc += len
         }
     }
+
+    private fun addSlab(f: MutableList<Face>, sl: Slab) =
+        extrude(f, sl.pts, sl.z, sl.z + sl.t, sl.mat, sl.tint, if (sl.z <= 0.3f) 800f else 0f)
 
     private fun buildFaces(p: Project, b: FloatArray): List<Face> {
         val f = ArrayList<Face>()
@@ -272,13 +279,22 @@ object Render {
                 cur = max(cur, e)
             }
             if (l > cur + 1e-3f) wbox(cur, l, 0f, wl.h, wl.t, wl.mat, wl.tint)
-            if (wl.chainH > 0.01f) wbox(0f, l, wl.h - wl.chainH, wl.h, wl.t + 0.03f, wl.chainMat, -1, -0.02f)
+            if (wl.chainH > 0.01f) wbox(0f, l, wl.h - wl.chainH, wl.h, wl.t + wl.chainExtra, wl.chainMat, -1, -0.02f)
+            if (wl.chainBotH > 0.01f) wbox(0f, l, 0f, wl.chainBotH, wl.t + wl.chainExtra, wl.chainMat, -1, -0.02f)
         }
         for (col in p.columns) {
-            val hs = col.size / 2
-            val c = floatArrayOf(col.x - hs, col.y - hs, col.x + hs, col.y - hs, col.x + hs, col.y + hs, col.x - hs, col.y + hs)
+            val hx = col.size / 2; val hy = col.depth / 2
+            val c = floatArrayOf(col.x - hx, col.y - hy, col.x + hx, col.y - hy, col.x + hx, col.y + hy, col.x - hx, col.y + hy)
             shadow(f, c, col.h)
-            prism(f, c, floatArrayOf(0f, col.size, col.size, 0f), floatArrayOf(0f, 0f, col.size, col.size), 0f, col.h, col.mat, col.tint)
+            if (col.round) {
+                val pts = (0 until 14).map { k ->
+                    val a = 2 * PI * k / 14
+                    (col.x + hx * cos(a).toFloat()) to (col.y + hy * sin(a).toFloat())
+                }
+                extrude(f, pts, 0f, col.h, col.mat, col.tint, 0f)
+            } else {
+                prism(f, c, floatArrayOf(0f, col.size, col.size, 0f), floatArrayOf(0f, 0f, col.depth, col.depth), 0f, col.h, col.mat, col.tint)
+            }
         }
         for (sl in p.slabs) if (sl.pts.size >= 3) addSlab(f, sl)
         roofFaces(f, p, b, p.walls.maxOfOrNull { it.h } ?: 2.5f)
