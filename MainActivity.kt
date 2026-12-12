@@ -51,7 +51,103 @@ import kotlin.math.roundToInt
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme(colorScheme = lightColorScheme()) { App() } }
+        setContent { MaterialTheme(colorScheme = lightColorScheme()) { Root() } }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        Session.saveNow(this)
+    }
+}
+
+@Composable
+fun Root() {
+    val ctx = LocalContext.current
+    var name by remember { mutableStateOf<String?>(null) }
+    var project by remember { mutableStateOf<Project?>(null) }
+    fun open(nm: String) {
+        val pr = Store.load(ctx, nm)
+        Session.name = nm; Session.project = pr
+        project = pr; name = nm
+    }
+    val p = project; val n = name
+    if (p == null || n == null) {
+        HomeScreen(onOpen = { nm -> open(nm) }, onCreate = { raw -> open(Store.create(ctx, raw)) })
+    } else {
+        App(p, n) {
+            Store.save(ctx, n, p)
+            Session.name = null; Session.project = null
+            project = null; name = null
+        }
+    }
+}
+
+@Composable
+fun HomeScreen(onOpen: (String) -> Unit, onCreate: (String) -> Unit) {
+    val ctx = LocalContext.current
+    var items by remember { mutableStateOf(Store.list(ctx)) }
+    var showNew by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+    var toDelete by remember { mutableStateOf<String?>(null) }
+    val fmt = remember { java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.getDefault()) }
+    Column(Modifier.fillMaxSize().systemBarsPadding().padding(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.ic_launcher), null, Modifier.size(52.dp))
+            Spacer(Modifier.width(10.dp))
+            Text("Conception de Plan", style = MaterialTheme.typography.titleLarge)
+        }
+        Spacer(Modifier.height(14.dp))
+        Button(
+            onClick = { newName = ""; showNew = true },
+            modifier = Modifier.fillMaxWidth().height(58.dp), colors = btnColors(true)
+        ) { Text("＋ Nouveau projet", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+        Spacer(Modifier.height(14.dp))
+        Text("Mes projets", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        if (items.isEmpty()) {
+            Text("Aucun projet pour le moment. Touchez « Nouveau projet » pour créer le premier : donnez-lui un nom, il aura son propre dossier.", fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+        }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            items.forEach { (nm, ts) ->
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).background(Color(0xFFF1F3F6), RoundedCornerShape(12.dp))
+                        .clickable { onOpen(nm) }.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val th = remember(nm, ts) { Store.thumb(ctx, nm) }
+                    if (th != null) Image(th.asImageBitmap(), null, Modifier.size(72.dp).clip(RoundedCornerShape(8.dp)).background(Color.White))
+                    else Box(Modifier.size(72.dp).background(Color.White, RoundedCornerShape(8.dp)))
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(nm, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(fmt.format(java.util.Date(ts)), fontSize = 12.sp, color = Color.Gray)
+                    }
+                    TextButton(onClick = { toDelete = nm }) { Text("Supprimer", color = Color(0xFFD32F2F)) }
+                }
+            }
+        }
+    }
+    if (showNew) {
+        AlertDialog(
+            onDismissRequest = { showNew = false },
+            title = { Text("Nom du projet") },
+            text = { OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, placeholder = { Text("Ex : Maison Dupont") }) },
+            confirmButton = { Button(onClick = { showNew = false; onCreate(newName) }, colors = btnColors(true)) { Text("Créer") } },
+            dismissButton = { TextButton(onClick = { showNew = false }) { Text("Annuler") } }
+        )
+    }
+    toDelete?.let { nm ->
+        AlertDialog(
+            onDismissRequest = { toDelete = null },
+            title = { Text("Supprimer « $nm » ?") },
+            text = { Text("Le plan et son dossier seront effacés de l'application.") },
+            confirmButton = {
+                Button(
+                    onClick = { Store.delete(ctx, nm); items = Store.list(ctx); toDelete = null },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F), contentColor = Color.White)
+                ) { Text("Supprimer") }
+            },
+            dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Annuler") } }
+        )
     }
 }
 
@@ -387,9 +483,8 @@ fun RoofPanel(p: Project) {
 
 // ---------------------------------------------------------------- application
 @Composable
-fun App() {
+fun App(project: Project, projName: String, onHome: () -> Unit) {
     val ctx = LocalContext.current
-    val project = remember { Project() }
     var tab by remember { mutableIntStateOf(0) }
     var tool by remember { mutableStateOf(Tool.WALL) }
     var formeWall by remember { mutableStateOf(Forme.LINE) }
@@ -409,16 +504,20 @@ fun App() {
     fun toast(ok: Boolean, dest: String) =
         Toast.makeText(ctx, if (ok) "Enregistré : $dest" else "Échec de l'enregistrement", Toast.LENGTH_LONG).show()
 
-    BackHandler(enabled = tab != 0) { tab = 0 }
+    BackHandler(enabled = true) { if (tab != 0) tab = 0 else onHome() }
 
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Image(painterResource(R.drawable.ic_launcher), null, Modifier.size(34.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Conception de Plan", style = MaterialTheme.typography.titleMedium)
+            Column(Modifier.weight(1f)) {
+                Text("Conception de Plan", fontSize = 11.sp, color = Color.Gray)
+                Text(projName, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+            TextButton(onClick = onHome) { Text("📁 Projets", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Button(onClick = { project.undo() }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(4.dp), colors = btnColors(true)) { Text("↶ Retour", fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+            Button(onClick = { project.undo() }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(4.dp), colors = btnColors(true)) { Text("↶ Retour", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
             Button(
                 onClick = {
                     if (project.sel != null) project.deleteSel()
@@ -426,22 +525,38 @@ fun App() {
                 },
                 modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(4.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F), contentColor = Color.White)
-            ) { Text("Supprimer", fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+            ) { Text("Supprimer", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+            Button(
+                onClick = {
+                    Store.save(ctx, projName, project)
+                    Toast.makeText(ctx, "Projet « $projName » enregistré (plan.json + plan 2D)", Toast.LENGTH_LONG).show()
+                },
+                modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(4.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32), contentColor = Color.White)
+            ) { Text("Enregistrer", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
             Box(Modifier.weight(1f)) {
-                Button(onClick = { menu = true }, modifier = Modifier.fillMaxWidth().height(48.dp), contentPadding = PaddingValues(4.dp), colors = btnColors(true)) { Text("Exporter", fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+                Button(onClick = { menu = true }, modifier = Modifier.fillMaxWidth().height(48.dp), contentPadding = PaddingValues(4.dp), colors = btnColors(true)) { Text("Exporter", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    val imgDir = "Images/ConceptionDePlan/$projName"
+                    val docDir = "Téléchargements/ConceptionDePlan/$projName"
                     DropdownMenuItem(text = { Text("Plan 2D (PNG)") }, onClick = {
-                        menu = false; toast(Export.savePng(ctx, Export.planBitmap(project), "plan2d"), "Images/ConstructionVraie")
+                        menu = false; toast(Export.savePng(ctx, Export.planBitmap(project), "plan2d", projName), imgDir)
+                    })
+                    DropdownMenuItem(text = { Text("Plan 2D (PDF)") }, onClick = {
+                        menu = false; toast(Export.savePdf(ctx, project, yaw, pitch, zoom, projName, true), docDir)
                     })
                     DropdownMenuItem(text = { Text("Vue 3D (PNG)") }, onClick = {
-                        menu = false; toast(Export.savePng(ctx, Export.view3dBitmap(project, yaw, pitch, zoom), "vue3d"), "Images/ConstructionVraie")
+                        menu = false; toast(Export.savePng(ctx, Export.view3dBitmap(project, yaw, pitch, zoom), "vue3d", projName), imgDir)
                     })
                     DropdownMenuItem(text = { Text("4 façades (PNG)") }, onClick = {
                         menu = false
-                        toast(FACADES.all { (n, a) -> Export.savePng(ctx, Export.facadeBitmap(project, n, a), "facade_$n") }, "Images/ConstructionVraie")
+                        toast(FACADES.all { (n, a) -> Export.savePng(ctx, Export.facadeBitmap(project, n, a), "facade_$n", projName) }, imgDir)
                     })
                     DropdownMenuItem(text = { Text("Projet complet (PDF)") }, onClick = {
-                        menu = false; toast(Export.savePdf(ctx, project, yaw, pitch, zoom), "Téléchargements/ConstructionVraie")
+                        menu = false; toast(Export.savePdf(ctx, project, yaw, pitch, zoom, projName), docDir)
+                    })
+                    DropdownMenuItem(text = { Text("Copie de sauvegarde du plan (.json)") }, onClick = {
+                        menu = false; toast(Export.saveJson(ctx, project, projName), docDir)
                     })
                 }
             }

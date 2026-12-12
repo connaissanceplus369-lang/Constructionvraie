@@ -23,23 +23,23 @@ object Export {
     fun view3dBitmap(p: Project, yaw: Float, pitch: Float, zoom: Float) = bmp({ c, w, h -> Render.view3d(c, p, w, h, yaw, pitch, zoom, false) }, "Vue 3D")
     fun facadeBitmap(p: Project, name: String, yaw: Float) = bmp({ c, w, h -> Render.view3d(c, p, w, h, yaw, 0f, 1f, true) }, "Façade $name")
 
-    fun savePng(ctx: Context, b: Bitmap, name: String): Boolean {
+    fun savePng(ctx: Context, b: Bitmap, name: String, folder: String): Boolean {
         val v = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, "${name}_${System.currentTimeMillis()}.png")
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "${folder}_${name}_${System.currentTimeMillis()}.png")
             put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
-            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/ConstructionVraie")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/ConceptionDePlan/" + folder)
         }
         val uri = ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v) ?: return false
         ctx.contentResolver.openOutputStream(uri)?.use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
         return true
     }
 
-    fun savePdf(ctx: Context, p: Project, yaw: Float, pitch: Float, zoom: Float): Boolean {
+    fun savePdf(ctx: Context, p: Project, yaw: Float, pitch: Float, zoom: Float, folder: String, only2D: Boolean = false): Boolean {
         val pw = 842; val ph = 595
         val pages = mutableListOf<Pair<String, (Canvas, Float, Float) -> Unit>>()
         pages += "Plan 2D" to { c: Canvas, w: Float, h: Float -> val (s, ox, oy) = Render.fitPlan(p, w, h); Render.plan(c, p, w, h, s, ox, oy) }
-        pages += "Vue 3D" to { c: Canvas, w: Float, h: Float -> Render.view3d(c, p, w, h, yaw, pitch, zoom, false) }
-        for ((n, a) in FACADES) pages += "Façade $n" to { c: Canvas, w: Float, h: Float -> Render.view3d(c, p, w, h, a, 0f, 1f, true) }
+        if (!only2D) pages += "Vue 3D" to { c: Canvas, w: Float, h: Float -> Render.view3d(c, p, w, h, yaw, pitch, zoom, false) }
+        if (!only2D) for ((n, a) in FACADES) pages += "Façade $n" to { c: Canvas, w: Float, h: Float -> Render.view3d(c, p, w, h, a, 0f, 1f, true) }
         val doc = PdfDocument()
         val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF263238.toInt(); textSize = 22f; isFakeBoldText = true }
         pages.forEachIndexed { i, (title, draw) ->
@@ -53,13 +53,25 @@ object Export {
             doc.finishPage(pg)
         }
         val v = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, "ConstructionVraie_${System.currentTimeMillis()}.pdf")
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "${folder}_${if (only2D) "plan2D" else "projet"}_${System.currentTimeMillis()}.pdf")
             put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf")
-            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ConstructionVraie")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ConceptionDePlan/" + folder)
         }
         val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: return false
         ctx.contentResolver.openOutputStream(uri)?.use { doc.writeTo(it) }
         doc.close()
+        return true
+    }
+
+    /** Copie de sauvegarde du plan (fichier .json) dans Téléchargements/ConceptionDePlan/<projet>. */
+    fun saveJson(ctx: Context, p: Project, folder: String): Boolean {
+        val v = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "${folder}_plan_${System.currentTimeMillis()}.json")
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ConceptionDePlan/" + folder)
+        }
+        val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: return false
+        ctx.contentResolver.openOutputStream(uri)?.use { it.write(p.toJson().toByteArray()) }
         return true
     }
 }

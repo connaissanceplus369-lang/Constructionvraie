@@ -5,6 +5,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlin.math.*
+import org.json.JSONArray
+import org.json.JSONObject
 
 enum class OType { DOOR, WINDOW }
 enum class Tool(val label: String) {
@@ -74,6 +76,11 @@ sealed class Sel {
 }
 
 val FACADES = listOf("Sud" to 0f, "Ouest" to (PI / 2).toFloat(), "Nord" to PI.toFloat(), "Est" to (3 * PI / 2).toFloat())
+
+private inline fun <reified E : Enum<E>> JSONObject.enm(k: String, d: E): E =
+    try { enumValueOf<E>(getString(k)) } catch (e: Exception) { d }
+private fun JSONObject.fl(k: String, d: Float): Float = if (has(k)) getDouble(k).toFloat() else d
+private fun JSONObject.tn(k: String): Int = if (has(k)) getInt(k) else -1
 
 private fun r2(v: Float) = (v * 100).roundToInt() / 100f
 
@@ -516,6 +523,113 @@ class Project {
             }
         }
         return null
+    }
+
+    // ---- sauvegarde / chargement (JSON) ----
+    fun toJson(): String {
+        val root = JSONObject()
+        root.put("version", 1)
+        root.put("nextId", nextId)
+        val wa = JSONArray()
+        for (w in walls) {
+            val o = JSONObject()
+            o.put("id", w.id); o.put("ax", w.ax.toDouble()); o.put("ay", w.ay.toDouble())
+            o.put("bx", w.bx.toDouble()); o.put("by", w.by.toDouble())
+            o.put("h", w.h.toDouble()); o.put("t", w.t.toDouble()); o.put("mat", w.mat.name); o.put("tint", w.tint)
+            o.put("chainH", w.chainH.toDouble()); o.put("chainMat", w.chainMat.name); o.put("cat", w.cat.name)
+            o.put("chainBotH", w.chainBotH.toDouble()); o.put("chainExtra", w.chainExtra.toDouble())
+            wa.put(o)
+        }
+        root.put("walls", wa)
+        val oa = JSONArray()
+        for (op in openings) {
+            val o = JSONObject()
+            o.put("id", op.id); o.put("wallId", op.wallId); o.put("t", op.t.toDouble()); o.put("type", op.type.name)
+            o.put("w", op.w.toDouble()); o.put("sill", op.sill.toDouble()); o.put("h", op.h.toDouble())
+            o.put("mat", op.mat.name); o.put("tint", op.tint)
+            oa.put(o)
+        }
+        root.put("openings", oa)
+        val ca = JSONArray()
+        for (c in columns) {
+            val o = JSONObject()
+            o.put("id", c.id); o.put("x", c.x.toDouble()); o.put("y", c.y.toDouble())
+            o.put("size", c.size.toDouble()); o.put("depth", c.depth.toDouble()); o.put("round", c.round)
+            o.put("h", c.h.toDouble()); o.put("mat", c.mat.name); o.put("tint", c.tint)
+            ca.put(o)
+        }
+        root.put("columns", ca)
+        val sa = JSONArray()
+        for (sl in slabs) {
+            val o = JSONObject()
+            val pa = JSONArray()
+            for (pt in sl.pts) { pa.put(pt.first.toDouble()); pa.put(pt.second.toDouble()) }
+            o.put("id", sl.id); o.put("pts", pa); o.put("z", sl.z.toDouble()); o.put("t", sl.t.toDouble())
+            o.put("mat", sl.mat.name); o.put("tint", sl.tint)
+            sa.put(o)
+        }
+        root.put("slabs", sa)
+        val r = JSONObject()
+        r.put("enabled", roof.enabled); r.put("type", roof.type.name); r.put("ridgeX", roof.ridgeX)
+        r.put("pitch", roof.pitch.toDouble()); r.put("overhang", roof.overhang.toDouble()); r.put("thick", roof.thick.toDouble())
+        r.put("mat", roof.mat.name); r.put("tint", roof.tint)
+        root.put("roof", r)
+        return root.toString()
+    }
+
+    fun fromJson(txt: String) {
+        val root = JSONObject(txt)
+        walls.clear(); openings.clear(); columns.clear(); slabs.clear(); history.clear(); multi = emptyList()
+        var maxId = 0L
+        root.optJSONArray("walls")?.let { a ->
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                walls.add(Wall(
+                    id = o.getLong("id"), ax = o.fl("ax", 0f), ay = o.fl("ay", 0f), bx = o.fl("bx", 0f), by = o.fl("by", 0f),
+                    h = o.fl("h", 2.5f), t = o.fl("t", 0.2f), mat = o.enm("mat", Mat.ENDUIT), tint = o.tn("tint"),
+                    chainH = o.fl("chainH", 0f), chainMat = o.enm("chainMat", Mat.BETON), cat = o.enm("cat", WallCat.PORTEUR),
+                    chainBotH = o.fl("chainBotH", 0f), chainExtra = o.fl("chainExtra", 0.03f)))
+                maxId = max(maxId, o.getLong("id"))
+            }
+        }
+        root.optJSONArray("openings")?.let { a ->
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                openings.add(Opening(
+                    id = o.getLong("id"), wallId = o.getLong("wallId"), t = o.fl("t", 0.5f), type = o.enm("type", OType.DOOR),
+                    w = o.fl("w", 0.9f), sill = o.fl("sill", 0f), h = o.fl("h", 2.05f), mat = o.enm("mat", Mat.BOIS), tint = o.tn("tint")))
+                maxId = max(maxId, o.getLong("id"))
+            }
+        }
+        root.optJSONArray("columns")?.let { a ->
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                columns.add(Poteau(
+                    id = o.getLong("id"), x = o.fl("x", 0f), y = o.fl("y", 0f), size = o.fl("size", 0.3f), depth = o.fl("depth", 0.3f),
+                    round = o.optBoolean("round", false), h = o.fl("h", 2.5f), mat = o.enm("mat", Mat.BETON), tint = o.tn("tint")))
+                maxId = max(maxId, o.getLong("id"))
+            }
+        }
+        root.optJSONArray("slabs")?.let { a ->
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                val pa = o.getJSONArray("pts")
+                val pts = ArrayList<Pair<Float, Float>>()
+                var k = 0
+                while (k + 1 < pa.length()) { pts.add(pa.getDouble(k).toFloat() to pa.getDouble(k + 1).toFloat()); k += 2 }
+                slabs.add(Slab(
+                    id = o.getLong("id"), pts = pts, z = o.fl("z", 0f), t = o.fl("t", 0.15f),
+                    mat = o.enm("mat", Mat.BETON), tint = o.tn("tint")))
+                maxId = max(maxId, o.getLong("id"))
+            }
+        }
+        root.optJSONObject("roof")?.let { r ->
+            roof = Roof(
+                enabled = r.optBoolean("enabled", false), type = r.enm("type", RoofType.GABLE), ridgeX = r.optBoolean("ridgeX", true),
+                pitch = r.fl("pitch", 30f), overhang = r.fl("overhang", 0.4f), thick = r.fl("thick", 0.15f),
+                mat = r.enm("mat", Mat.TUILE), tint = r.tn("tint"))
+        }
+        nextId = max(root.optLong("nextId", 1L), maxId + 1)
     }
 
     fun addOpening(x: Float, y: Float, type: OType): Boolean {
