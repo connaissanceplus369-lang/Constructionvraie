@@ -18,14 +18,21 @@ object Render {
         return Triple(s, (w - bw * s) / 2 - b[0] * s, (h - bh * s) / 2 - b[1] * s)
     }
 
-    private fun corners(wl: Wall): FloatArray {
+    /** Polygone du mur (A+n, B+n, B-n, A-n) avec coupes d'onglet aux coins. */
+    private fun corners(p: Project, wl: Wall): FloatArray {
+        val en = p.ends(wl)
         val l = wl.len.coerceAtLeast(1e-4f)
-        val nx = -(wl.by - wl.ay) / l * wl.t / 2; val ny = (wl.bx - wl.ax) / l * wl.t / 2
-        return floatArrayOf(wl.ax + nx, wl.ay + ny, wl.bx + nx, wl.by + ny, wl.bx - nx, wl.by - ny, wl.ax - nx, wl.ay - ny)
+        val dx = (wl.bx - wl.ax) / l; val dy = (wl.by - wl.ay) / l
+        val nx = -dy * wl.t / 2; val ny = dx * wl.t / 2
+        return floatArrayOf(
+            wl.ax + dx * en[0] + nx, wl.ay + dy * en[0] + ny,
+            wl.ax + dx * (l + en[2]) + nx, wl.ay + dy * (l + en[2]) + ny,
+            wl.ax + dx * (l + en[3]) - nx, wl.ay + dy * (l + en[3]) - ny,
+            wl.ax + dx * en[1] - nx, wl.ay + dy * en[1] - ny)
     }
 
     // ------------------------------------------------------------------ PLAN 2D
-    fun plan(c: Canvas, p: Project, w: Float, h: Float, s: Float, ox: Float, oy: Float, draft: List<Wall> = emptyList(), sel: Sel? = null) {
+    fun plan(c: Canvas, p: Project, w: Float, h: Float, s: Float, ox: Float, oy: Float, draft: List<Wall> = emptyList(), sels: List<Sel> = emptyList()) {
         val u = min(w, h) / 900f
         fun sx(x: Float) = x * s + ox
         fun sy(y: Float) = y * s + oy
@@ -49,13 +56,13 @@ object Render {
             val bc = sl.mat.base
             c.drawPath(path, paint(Color.argb(110, Color.red(bc), Color.green(bc), Color.blue(bc))))
             c.drawPath(path, paint(0xFF607D8B.toInt(), Paint.Style.STROKE, 2f * u))
-            if (sel == Sel.S(sl.id)) c.drawPath(path, hi)
+            if (Sel.S(sl.id) in sels) c.drawPath(path, hi)
             val mx = sl.pts.map { it.first }.average().toFloat(); val my = sl.pts.map { it.second }.average().toFloat()
             c.drawText("Dalle %.1f m²".format(polyArea(sl.pts)), sx(mx), sy(my), ap)
         }
         for (wl in p.walls) {
-            c.drawPath(quad(corners(wl)), paint(dark(wl.mat.base, 0.45f)))
-            if (sel == Sel.W(wl.id)) c.drawPath(quad(corners(wl)), hi)
+            c.drawPath(quad(corners(p, wl)), paint(dark(wl.mat.base, 0.45f)))
+            if (Sel.W(wl.id) in sels) c.drawPath(quad(corners(p, wl)), hi)
         }
         val white = paint(Color.WHITE)
         val line = paint(0xFF1E88E5.toInt(), Paint.Style.STROKE, 2.5f * u)
@@ -78,7 +85,7 @@ object Render {
                 c.drawLine(sx(x1), sy(y1), sx(x2), sy(y2), line)
                 c.drawPath(quad(gap), darkP)
             }
-            if (sel == Sel.O(o.id)) c.drawPath(quad(gap), hi)
+            if (Sel.O(o.id) in sels) c.drawPath(quad(gap), hi)
         }
         for (col in p.columns) {
             val hx = col.size / 2; val hy = col.depth / 2
@@ -87,7 +94,22 @@ object Render {
             if (col.round) c.drawOval(r, fill) else c.drawRect(r, fill)
             val xp = paint(Color.WHITE, Paint.Style.STROKE, 1.5f * u)
             c.drawLine(r.left, r.top, r.right, r.bottom, xp); c.drawLine(r.right, r.top, r.left, r.bottom, xp)
-            if (sel == Sel.C(col.id)) { if (col.round) c.drawOval(r, hi) else c.drawRect(r, hi) }
+            if (Sel.C(col.id) in sels) { if (col.round) c.drawOval(r, hi) else c.drawRect(r, hi) }
+        }
+        val eqP = paint(0xFF2E7D32.toInt(), Paint.Style.STROKE, 2.5f * u)
+        val angP = paint(0xFF2E7D32.toInt()).apply { textSize = 20f * u; textAlign = Paint.Align.CENTER }
+        for (j in p.joints()) {
+            val px = sx(j.x); val py = sy(j.y)
+            val k = max(0.3f * s, 16f * u)
+            if (abs(j.angle - 90f) < 1f) {
+                val path = Path()
+                path.moveTo(px + j.ux * k, py + j.uy * k)
+                path.lineTo(px + (j.ux + j.vx) * k, py + (j.uy + j.vy) * k)
+                path.lineTo(px + j.vx * k, py + j.vy * k)
+                c.drawPath(path, eqP)
+            } else if (Sel.W(j.idA) in sels || Sel.W(j.idB) in sels) {
+                c.drawText("%d°".format(j.angle.roundToInt()), px + (j.ux + j.vx) * k * 1.3f, py + (j.uy + j.vy) * k * 1.3f + 7f * u, angP)
+            }
         }
         if (p.roof.enabled && (p.walls.isNotEmpty())) {
             val b = p.bounds(); val o = p.roof.overhang
@@ -102,7 +124,7 @@ object Render {
             c.drawText("%.2f m".format(wl.len), sx(mx), sy(my) + 8f * u, tp)
         }
         p.walls.forEach { label(it) }
-        for (d in draft) { c.drawPath(quad(corners(d)), paint(0x881E88E5.toInt())); label(d) }
+        for (d in draft) { c.drawPath(quad(corners(p, d)), paint(0x881E88E5.toInt())); label(d) }
     }
 
     // ------------------------------------------------------------------ 3D
@@ -248,15 +270,21 @@ object Render {
         val g = 4f
         f += Face(listOf(W(b[0] - g, b[1] - g, -0.01f), W(b[2] + g, b[1] - g, -0.01f), W(b[2] + g, b[3] + g, -0.01f), W(b[0] - g, b[3] + g, -0.01f)), 0xFFC9D6BE.toInt(), 1000f)
         for (wl in p.walls) {
-            shadow(f, corners(wl), wl.h)
+            shadow(f, corners(p, wl), wl.h)
             val l = wl.len.coerceAtLeast(1e-4f)
             val dx = (wl.bx - wl.ax) / l; val dy = (wl.by - wl.ay) / l
             fun px(s: Float) = wl.ax + dx * s
             fun py(s: Float) = wl.ay + dy * s
+            val en = p.ends(wl)
             fun wbox(s0: Float, s1: Float, z0: Float, z1: Float, th: Float, mat: Mat, tint: Int, bias: Float = 0f) {
                 val nx = -dy * th / 2; val ny = dx * th / 2
-                val c = floatArrayOf(px(s0) + nx, py(s0) + ny, px(s1) + nx, py(s1) + ny, px(s1) - nx, py(s1) - ny, px(s0) - nx, py(s0) - ny)
-                prism(f, c, floatArrayOf(s0, s1, s1, s0), floatArrayOf(0f, 0f, th, th), z0, z1, mat, tint, bias)
+                val body = th >= wl.t - 1e-4f
+                val st = body && s0 <= 1e-4f
+                val ed = body && s1 >= l - 1e-4f
+                val a0L = s0 + (if (st) en[0] else 0f); val a0R = s0 + (if (st) en[1] else 0f)
+                val a1L = s1 + (if (ed) en[2] else 0f); val a1R = s1 + (if (ed) en[3] else 0f)
+                val c = floatArrayOf(px(a0L) + nx, py(a0L) + ny, px(a1L) + nx, py(a1L) + ny, px(a1R) - nx, py(a1R) - ny, px(a0R) - nx, py(a0R) - ny)
+                prism(f, c, floatArrayOf(a0L, a1L, a1R, a0R), floatArrayOf(0f, 0f, th, th), z0, z1, mat, tint, bias)
             }
             var cur = 0f
             for (o in p.openings.filter { it.wallId == wl.id }.sortedBy { it.t }) {

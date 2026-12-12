@@ -152,6 +152,11 @@ fun ShapeSizeRow(p: Project, tool: Tool, forme: Forme) {
 }
 
 @Composable
+fun btnColors(sel: Boolean) =
+    if (sel) ButtonDefaults.buttonColors(containerColor = Color(0xFF0D2A6B), contentColor = Color.White)
+    else ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD54F), contentColor = Color.Black)
+
+@Composable
 fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
     Button(
         onClick = onClick, contentPadding = PaddingValues(horizontal = 12.dp),
