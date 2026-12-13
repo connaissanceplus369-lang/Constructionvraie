@@ -239,7 +239,9 @@ fun ShapeSizeRow(p: Project, tool: Tool, forme: Forme) {
                     val x0 = ((p.viewCenter.first - w / 2) * 10).roundToInt() / 10f
                     val y0 = ((p.viewCenter.second - d / 2) * 10).roundToInt() / 10f
                     val pts = formePoints(forme, x0, y0, x0 + w, y0 + d)
-                    if (tool == Tool.WALL) p.addWalls(p.outlineWalls(pts, p.tplWall, forme != Forme.LINE)) else p.addSlab(pts)
+                    if (p.subtractOn) {
+                        Toast.makeText(ctx, if (tool == Tool.WALL) p.subtractFromWalls(pts) else p.subtractFromSlabs(pts, tool == Tool.SURFACE), Toast.LENGTH_LONG).show()
+                    } else if (tool == Tool.WALL) p.addWalls(p.outlineWalls(pts, p.tplWall, forme != Forme.LINE)) else if (tool == Tool.SURFACE) p.addSurface(pts) else p.addSlab(pts)
                 }
             },
             colors = btnColors(true), contentPadding = PaddingValues(horizontal = 10.dp)
@@ -315,6 +317,7 @@ fun WallPanel(w: Wall, p: Project? = null, onChange: (Wall) -> Unit) {
     LabeledSlider("Chaînage bas", w.chainBotH, 0f..0.5f, { "${(it * 100).roundToInt()} cm" }) { onChange(w.copy(chainBotH = it)) }
     if (w.chainH > 0.01f || w.chainBotH > 0.01f) {
         LabeledSlider("Saillie chaînage", w.chainExtra, 0f..0.10f, { "${(it * 100).roundToInt()} cm" }) { onChange(w.copy(chainExtra = it)) }
+        Chip("Chaînage rond : " + (if (w.chainRound) "oui" else "non"), w.chainRound) { onChange(w.copy(chainRound = !w.chainRound)) }
         MatRow(STRUCT_MATS, w.chainMat) { onChange(w.copy(chainMat = it)) }
     }
 }
@@ -354,21 +357,95 @@ fun ColumnPanel(c: Poteau, onChange: (Poteau) -> Unit) {
 
 @Composable
 fun OpeningPanel(o: Opening, onChange: (Opening) -> Unit) {
-    LabeledSlider("Largeur", o.w, 0.4f..3f, { "%.2f m".format(it) }) { onChange(o.copy(w = it)) }
-    LabeledSlider("Hauteur", o.h, 0.4f..2.6f, { "%.2f m".format(it) }) { onChange(o.copy(h = it)) }
-    if (o.type == OType.WINDOW) LabeledSlider("Allège", o.sill, 0f..1.5f, { "%.2f m".format(it) }) { onChange(o.copy(sill = it)) }
+    Text("Dimensions courantes (normes)", fontSize = 12.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        STD_OPENINGS.filter { it.type == o.type }.forEach { s ->
+            Chip(s.label, o.w == s.w && o.h == s.h && o.shape == s.shape) { onChange(o.copy(w = s.w, h = s.h, sill = s.sill, shape = s.shape)) }
+        }
+    }
+    Text("Forme de l'ouverture", fontSize = 12.sp)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        OShape.values().forEach { sh ->
+            Chip(sh.label, o.shape == sh) { onChange(o.copy(shape = sh, h = if (sh == OShape.ROUND) o.w else o.h)) }
+        }
+    }
+    if (o.shape == OShape.ROUND) {
+        LabeledSlider("Diamètre", o.w, 0.3f..3f, { "%.2f m".format(it) }) { onChange(o.copy(w = it, h = it)) }
+    } else {
+        LabeledSlider("Largeur", o.w, 0.3f..4f, { "%.2f m".format(it) }) { onChange(o.copy(w = it)) }
+        LabeledSlider("Hauteur", o.h, 0.3f..3f, { "%.2f m".format(it) }) { onChange(o.copy(h = it)) }
+    }
+    if (o.type == OType.WINDOW || o.shape == OShape.ROUND) LabeledSlider("Allège", o.sill, 0f..2f, { "%.2f m".format(it) }) { onChange(o.copy(sill = it)) }
     Text("Matériau du cadre", fontSize = 12.sp); MatRow(FRAME_MATS, o.mat) { onChange(o.copy(mat = it)) }
     Text("Couleur", fontSize = 12.sp); TintRow(o.tint) { onChange(o.copy(tint = it)) }
 }
 
 @Composable
 fun SlabPanel(sl: Slab, p: Project? = null, onChange: (Slab) -> Unit) {
-    LabeledSlider("Épaisseur", sl.t, 0.05f..0.5f, { "${(it * 100).roundToInt()} cm" }) { onChange(sl.copy(t = it)) }
+    val surf = sl.name != "Dalle"
+    if (surf) {
+        Text("Type de surface", fontSize = 12.sp)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SURF_PRESETS.forEach { pr ->
+                Chip(pr.label, sl.name == pr.label) { onChange(sl.copy(name = pr.label, mat = pr.mat, t = pr.t)) }
+            }
+        }
+    }
+    if (p != null && sl.pts.size >= 3) {
+        val bw = sl.pts.maxOf { it.first } - sl.pts.minOf { it.first }
+        val bd = sl.pts.maxOf { it.second } - sl.pts.minOf { it.second }
+        LabeledSlider("Longueur (X)", bw, 0.3f..30f, { "%.2f m".format(it) }) { p.resizeSlab(sl.id, it, null) }
+        LabeledSlider("Largeur (Y)", bd, 0.3f..30f, { "%.2f m".format(it) }) { p.resizeSlab(sl.id, null, it) }
+    }
+    LabeledSlider("Épaisseur", sl.t, if (surf) 0.005f..0.10f else 0.05f..0.5f, { "${(it * 100).roundToInt()} cm" }) { onChange(sl.copy(t = it)) }
     LabeledSlider("Niveau (bas)", sl.z, 0f..6f, { "%.2f m".format(it) }) { onChange(sl.copy(z = it)) }
-    Text("Matériau", fontSize = 12.sp); MatRow(SLAB_MATS, sl.mat) { onChange(sl.copy(mat = it)) }
+    if (!surf) { Text("Matériau", fontSize = 12.sp); MatRow(SLAB_MATS, sl.mat) { onChange(sl.copy(mat = it)) } }
     Text("Couleur", fontSize = 12.sp); TintRow(sl.tint) { onChange(sl.copy(tint = it)) }
     if (p != null && sl.pts.size >= 3) {
-        CutRow("Couper la dalle à une mesure", "1", "verticale (depuis la gauche)" to "horizontale (depuis le haut)") { v, horizontal -> p.cutSlab(sl.id, v, !horizontal) }
+        CutRow(if (surf) "Couper la surface à une mesure" else "Couper la dalle à une mesure", "1", "verticale (depuis la gauche)" to "horizontale (depuis le haut)") { v, horizontal -> p.cutSlab(sl.id, v, !horizontal) }
+    }
+}
+
+@Composable
+fun AddSubRow(p: Project) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+            onClick = { p.subtractOn = false }, modifier = Modifier.weight(1f).height(44.dp),
+            colors = btnColors(!p.subtractOn)
+        ) { Text("➕ Ajouter", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+        Button(
+            onClick = { p.subtractOn = true }, modifier = Modifier.weight(1f).height(44.dp),
+            colors = if (p.subtractOn) ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F), contentColor = Color.White) else btnColors(false)
+        ) { Text("➖ Soustraire", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+    }
+    if (p.subtractOn) {
+        Text("Soustraire : tracez une forme (rectangle, cercle…). La partie des murs / dalles / surfaces qu'elle recouvre est retirée.", fontSize = 12.sp, color = Color(0xFFD32F2F))
+    }
+}
+
+@Composable
+fun DecoCatalog(p: Project) {
+    Text("Touchez un objet, puis touchez le plan pour le poser.", fontSize = 13.sp)
+    DecoCat.values().forEach { cat ->
+        Text(cat.label, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            DecoType.values().filter { it.cat == cat }.forEach { t ->
+                Chip(t.icon + " " + t.label, p.tplDeco == t) { p.tplDeco = t }
+            }
+        }
+    }
+}
+
+@Composable
+fun DecoPanel(d: Deco, p: Project, onChange: (Deco) -> Unit) {
+    Text(d.type.icon + " " + d.type.label, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    LabeledSlider("Largeur", d.w, 0.1f..8f, { "%.2f m".format(it) }) { onChange(d.copy(w = it)) }
+    LabeledSlider("Profondeur", d.d, 0.1f..8f, { "%.2f m".format(it) }) { onChange(d.copy(d = it)) }
+    LabeledSlider("Hauteur", d.h, 0.05f..6f, { "%.2f m".format(it) }) { onChange(d.copy(h = it)) }
+    LabeledSlider("Rotation", d.rot, 0f..360f, { "${it.roundToInt()}°" }) { onChange(d.copy(rot = it)) }
+    Text("Couleur", fontSize = 12.sp); TintRow(d.tint) { onChange(d.copy(tint = it)) }
+    Button(onClick = { p.duplicateDeco(d.id) }, colors = btnColors(true), contentPadding = PaddingValues(horizontal = 12.dp)) {
+        Text("Dupliquer", fontSize = 13.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -419,7 +496,7 @@ fun MultiPanel(p: Project) {
 @Composable
 fun PropsPanel(p: Project, tool: Tool, forme: Forme, onForme: (Forme) -> Unit) {
     val sel = p.sel
-    if (sel == null && tool !in listOf(Tool.SELECT, Tool.WALL, Tool.SLAB, Tool.COLUMN, Tool.DOOR, Tool.WINDOW)) return
+    if (sel == null && tool !in listOf(Tool.SELECT, Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.DECO, Tool.COLUMN, Tool.DOOR, Tool.WINDOW)) return
     @Composable fun header(title: String, deletable: Boolean) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), fontSize = 14.sp)
@@ -427,6 +504,7 @@ fun PropsPanel(p: Project, tool: Tool, forme: Forme, onForme: (Forme) -> Unit) {
         }
     }
     Column(Modifier.fillMaxWidth().heightIn(max = 230.dp).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp)) {
+        if (tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE) AddSubRow(p)
         when {
             p.multi.size >= 2 -> MultiPanel(p)
             sel is Sel.W -> p.walls.firstOrNull { it.id == sel.id }?.let { wl ->
@@ -434,7 +512,8 @@ fun PropsPanel(p: Project, tool: Tool, forme: Forme, onForme: (Forme) -> Unit) {
             }
             sel is Sel.O -> p.openings.firstOrNull { it.id == sel.id }?.let { header(if (it.type == OType.DOOR) "Porte sélectionnée" else "Fenêtre sélectionnée", true); OpeningPanel(it) { n -> p.updateOpening(n) } }
             sel is Sel.C -> p.columns.firstOrNull { it.id == sel.id }?.let { header("Poteau sélectionné", true); ColumnPanel(it) { n -> p.updateColumn(n) } }
-            sel is Sel.S -> p.slabs.firstOrNull { it.id == sel.id }?.let { header("Dalle sélectionnée", true); SlabPanel(it, p) { n -> p.updateSlab(n) } }
+            sel is Sel.S -> p.slabs.firstOrNull { it.id == sel.id }?.let { header(if (it.name != "Dalle") it.name + " (surface) sélectionnée" else "Dalle sélectionnée", true); SlabPanel(it, p) { n -> p.updateSlab(n) } }
+            sel is Sel.D -> p.decos.firstOrNull { it.id == sel.id }?.let { header("Objet sélectionné", true); DecoPanel(it, p) { n -> p.updateDeco(n) } }
             tool == Tool.SELECT -> SelectHint(p)
             tool == Tool.WALL -> {
                 header("Mur : choisissez la forme puis tracez au doigt", false)
@@ -449,6 +528,13 @@ fun PropsPanel(p: Project, tool: Tool, forme: Forme, onForme: (Forme) -> Unit) {
                 ShapeSizeRow(p, tool, forme)
                 SlabPanel(p.tplSlab) { p.tplSlab = it }
             }
+            tool == Tool.SURFACE -> {
+                header("Gazon, tapis, sols : choisissez la forme puis tracez", false)
+                FormeRow(forme, Forme.values().filter { it != Forme.LINE }, onForme)
+                ShapeSizeRow(p, tool, forme)
+                SlabPanel(p.tplSurf) { p.tplSurf = it }
+            }
+            tool == Tool.DECO -> { header("Décoration : meubles, plantes, extérieur", false); DecoCatalog(p) }
             tool == Tool.COLUMN -> { header("Style des nouveaux poteaux", false); ColumnPanel(p.tplCol) { p.tplCol = it } }
             tool == Tool.DOOR -> { header("Style des nouvelles portes", false); OpeningPanel(p.tplDoor) { p.tplDoor = it } }
             tool == Tool.WINDOW -> { header("Style des nouvelles fenêtres", false); OpeningPanel(p.tplWin) { p.tplWin = it } }
@@ -489,8 +575,8 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
     var tool by remember { mutableStateOf(Tool.WALL) }
     var formeWall by remember { mutableStateOf(Forme.LINE) }
     var formeSlab by remember { mutableStateOf(Forme.RECT) }
-    val forme = if (tool == Tool.SLAB) formeSlab else formeWall
-    val onForme: (Forme) -> Unit = { f -> if (tool == Tool.SLAB) { formeSlab = f } else { formeWall = f } }
+    val forme = if (tool == Tool.SLAB || tool == Tool.SURFACE) formeSlab else formeWall
+    val onForme: (Forme) -> Unit = { f -> if (tool == Tool.SLAB || tool == Tool.SURFACE) { formeSlab = f } else { formeWall = f } }
     var yaw by remember { mutableFloatStateOf(0.6f) }
     var pitch by remember { mutableFloatStateOf(0.5f) }
     var zoom by remember { mutableFloatStateOf(1f) }
@@ -600,9 +686,21 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
         }
         if (tab == 0) {
             PropsPanel(project, tool, forme, onForme)
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Tool.values().forEach { t ->
-                    Chip(t.label, tool == t) { tool = t; if (t != Tool.SELECT && t != Tool.MOVE) project.sel = null }
+            val groups = listOf(
+                "Sélection" to listOf(Tool.SELECT, Tool.MOVE, Tool.PAN, Tool.ERASE),
+                "Structure" to listOf(Tool.WALL, Tool.COLUMN, Tool.SLAB),
+                "Ouvertures" to listOf(Tool.DOOR, Tool.WINDOW),
+                "Sols" to listOf(Tool.SURFACE),
+                "Décor" to listOf(Tool.DECO)
+            )
+            val active = groups.firstOrNull { tool in it.second } ?: groups[0]
+            fun pick(t: Tool) { tool = t; if (t != Tool.SELECT && t != Tool.MOVE) project.sel = null }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                groups.forEach { g -> Chip(g.first, g === active) { pick(g.second.first()) } }
+            }
+            if (active.second.size > 1) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    active.second.forEach { t -> Chip(t.label, tool == t) { pick(t) } }
                 }
             }
         }
@@ -651,7 +749,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
                         off = centroid - (centroid - off) * (ns / scale) + pan
                         scale = ns
                     }
-                    Tool.WALL, Tool.SLAB -> detectDragGestures(
+                    Tool.WALL, Tool.SLAB, Tool.SURFACE -> detectDragGestures(
                         onDragStart = { o ->
                             val w = toW(o); val (x, y) = p.snap(w.x, w.y)
                             anchor = Offset(x, y); draftPts = emptyList(); draft = emptyList()
@@ -679,11 +777,18 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
                             val pts = draftPts
                             val bw = if (pts.isEmpty()) 0f else pts.maxOf { it.first } - pts.minOf { it.first }
                             val bh = if (pts.isEmpty()) 0f else pts.maxOf { it.second } - pts.minOf { it.second }
-                            if (tool == Tool.WALL) {
+                            if (p.subtractOn) {
+                                if (pts.size >= 3 && bw >= 0.1f && bh >= 0.1f) {
+                                    val msg = if (tool == Tool.WALL) p.subtractFromWalls(pts) else p.subtractFromSlabs(pts, tool == Tool.SURFACE)
+                                    Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+                                } else {
+                                    Toast.makeText(ctx, "Pour soustraire, choisissez une forme (rectangle, cercle…)", Toast.LENGTH_SHORT).show()
+                                }
+                            } else if (tool == Tool.WALL) {
                                 if (forme == Forme.LINE) { if (hypot(bw, bh) > 0.1f) p.addWalls(outline(pts, p.tplWall, false)) }
                                 else if (bw >= 0.3f && bh >= 0.3f) p.addWalls(outline(pts, p.tplWall, true))
                             } else if (pts.size >= 3 && bw >= 0.3f && bh >= 0.3f) {
-                                p.addSlab(pts)
+                                if (tool == Tool.SURFACE) p.addSurface(pts) else p.addSlab(pts)
                             }
                             draft = emptyList(); draftPts = emptyList(); square = false
                         },
@@ -703,6 +808,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
                         when (tool) {
                             Tool.SELECT -> p.toggleSel(p.pick(w.x, w.y))
                             Tool.COLUMN -> p.addColumn(w.x, w.y)
+                            Tool.DECO -> p.addDeco(w.x, w.y)
                             Tool.DOOR -> if (!p.addOpening(w.x, w.y, OType.DOOR)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
                             Tool.WINDOW -> if (!p.addOpening(w.x, w.y, OType.WINDOW)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
                             else -> p.erase(w.x, w.y)
@@ -713,9 +819,30 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
         ) {
             val vc = toW(Offset(size.width / 2f, size.height / 2f))
             p.viewCenter = vc.x to vc.y
-            drawIntoCanvas { Render.plan(it.nativeCanvas, p, size.width, size.height, scale, off.x, off.y, draft, p.multi) }
+            drawIntoCanvas { Render.plan(it.nativeCanvas, p, size.width, size.height, scale, off.x, off.y, draft, p.multi, if (p.subtractOn) 0x88D32F2F.toInt() else 0x881E88E5.toInt()) }
         }
-        if (draftPts.size >= 2 && (tool == Tool.WALL || tool == Tool.SLAB)) {
+        if (draftPts.isEmpty() && p.multi.size == 1) {
+            val ss = p.multi[0]
+            val info: String? = when (ss) {
+                is Sel.W -> p.walls.firstOrNull { it.id == ss.id }?.let { "Longueur %.2f m  ·  Épaisseur %d cm  ·  Hauteur %.2f m".format(it.len, (it.t * 100).roundToInt(), it.h) }
+                is Sel.O -> p.openings.firstOrNull { it.id == ss.id }?.let { "Largeur %.2f m  ·  Hauteur %.2f m  ·  Allège %.2f m".format(it.w, it.h, it.sill) }
+                is Sel.C -> p.columns.firstOrNull { it.id == ss.id }?.let { "Largeur %d cm  ·  Profondeur %d cm  ·  Hauteur %.2f m".format((it.size * 100).roundToInt(), (it.depth * 100).roundToInt(), it.h) }
+                is Sel.S -> p.slabs.firstOrNull { it.id == ss.id }?.let { sl ->
+                    val bw = sl.pts.maxOf { q -> q.first } - sl.pts.minOf { q -> q.first }
+                    val bd = sl.pts.maxOf { q -> q.second } - sl.pts.minOf { q -> q.second }
+                    "Longueur %.2f m × Largeur %.2f m  ·  Épaisseur %d cm  ·  %.1f m²".format(bw, bd, (sl.t * 100).roundToInt(), polyArea(sl.pts))
+                }
+                is Sel.D -> p.decos.firstOrNull { it.id == ss.id }?.let { "Largeur %.2f m  ·  Profondeur %.2f m  ·  Hauteur %.2f m".format(it.w, it.d, it.h) }
+            }
+            if (info != null) {
+                Text(
+                    "📏 " + info, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+                        .background(Color(0xDD2E7D32), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+        }
+        if (draftPts.size >= 2 && (tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE)) {
             val bw = draftPts.maxOf { it.first } - draftPts.minOf { it.first }
             val bh = draftPts.maxOf { it.second } - draftPts.minOf { it.second }
             val th = (p.tplWall.t * 100).roundToInt()
@@ -723,7 +850,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
                 val a = draftPts[0]; val b = draftPts[1]
                 val ang = ((Math.toDegrees(atan2((b.second - a.second).toDouble(), (b.first - a.first).toDouble())) + 360.0) % 360.0).roundToInt()
                 "Longueur %.2f m  ·  Angle %d°  ·  Épaisseur %d cm".format(hypot(bw, bh), ang, th) + (if (square) "  ·  Équerre 90° ✔" else "")
-            } else if (tool == Tool.SLAB) {
+            } else if (tool == Tool.SLAB || tool == Tool.SURFACE) {
                 "Largeur %.2f m × Profondeur %.2f m  ·  Surface %.1f m²".format(bw, bh, polyArea(draftPts))
             } else {
                 "Largeur %.2f m × Profondeur %.2f m  ·  Épaisseur %d cm".format(bw, bh, th)

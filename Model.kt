@@ -9,9 +9,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 enum class OType { DOOR, WINDOW }
+enum class OShape(val label: String) { RECT("Rectangulaire"), ARCH("Cintrée (voûtée)"), ROUND("Ronde") }
 enum class Tool(val label: String) {
-    SELECT("Sélection"), MOVE("Déplacer"), PAN("Vue"), WALL("Mur"), SLAB("Dalle"),
-    COLUMN("Poteau"), DOOR("Porte"), WINDOW("Fenêtre"), ERASE("Gomme")
+    SELECT("Sélection"), MOVE("Déplacer"), PAN("Vue"), WALL("Mur"), SLAB("Dalle"), SURFACE("Gazon/Tapis"),
+    COLUMN("Poteau"), DOOR("Porte"), WINDOW("Fenêtre"), DECO("Déco"), ERASE("Gomme")
 }
 enum class Forme(val label: String) {
     LINE("Ligne libre"), RECT("Rectangle"), SQUARE("Carré"), TRIANGLE("Triangle"), RHOMBUS("Losange"),
@@ -26,13 +27,79 @@ enum class Mat(val label: String, val base: Int, val tileM: Float) {
     BOIS("Bois", 0xFFB27B45.toInt(), 0.5f), ENDUIT("Enduit", 0xFFF0EBE0.toInt(), 1f),
     TUILE("Tuile", 0xFFB5532F.toInt(), 0.6f), ARDOISE("Ardoise", 0xFF4A525A.toInt(), 0.6f),
     TOLE("Tôle ondulée", 0xFF9AA3A8.toInt(), 0.5f), BAC_ACIER("Bac acier", 0xFF8A9BA8.toInt(), 0.5f), ACIER("Acier", 0xFF6B747C.toInt(), 0.5f),
-    PVC("PVC", 0xFFF4F4F2.toInt(), 1f), ALU("Aluminium", 0xFF8C9399.toInt(), 0.5f)
+    PVC("PVC", 0xFFF4F4F2.toInt(), 1f), ALU("Aluminium", 0xFF8C9399.toInt(), 0.5f),
+    GAZON("Gazon", 0xFF4C9A3A.toInt(), 0.5f), TAPIS("Tapis", 0xFFB5543A.toInt(), 1f), CARRELAGE("Carrelage", 0xFFE0DCD2.toInt(), 0.8f),
+    PARQUET("Parquet", 0xFFC49A6C.toInt(), 0.6f), GRAVIER("Gravier", 0xFFB9B2A5.toInt(), 0.5f), PAVES("Pavés", 0xFFA09A92.toInt(), 0.6f),
+    EAU("Eau", 0xFF3FA7D6.toInt(), 1f)
 }
 val WALL_MATS = listOf(Mat.ENDUIT, Mat.BRIQUE, Mat.PARPAING, Mat.BETON, Mat.PIERRE, Mat.BOIS, Mat.TOLE)
 val STRUCT_MATS = listOf(Mat.BETON, Mat.BOIS, Mat.ACIER, Mat.PIERRE, Mat.BRIQUE)
 val SLAB_MATS = listOf(Mat.BETON, Mat.BOIS, Mat.PIERRE, Mat.BRIQUE, Mat.ACIER)
 val ROOF_MATS = listOf(Mat.TUILE, Mat.ARDOISE, Mat.TOLE, Mat.BAC_ACIER, Mat.BETON, Mat.BOIS)
 val FRAME_MATS = listOf(Mat.BOIS, Mat.PVC, Mat.ALU, Mat.ACIER)
+
+/** Dimensions courantes (normes usuelles, en m) pour les portes et fenêtres. */
+class StdOpening(val label: String, val type: OType, val w: Float, val h: Float, val sill: Float, val shape: OShape = OShape.RECT)
+val STD_OPENINGS = listOf(
+    StdOpening("Porte int. 83×204", OType.DOOR, 0.83f, 2.04f, 0f), StdOpening("Porte SDB/WC 73×204", OType.DOOR, 0.73f, 2.04f, 0f),
+    StdOpening("Porte d'entrée 90×215", OType.DOOR, 0.90f, 2.15f, 0f), StdOpening("Porte cintrée 90×230", OType.DOOR, 0.90f, 2.30f, 0f, OShape.ARCH),
+    StdOpening("Porte-fenêtre 120×215", OType.WINDOW, 1.20f, 2.15f, 0f), StdOpening("Baie vitrée 240×215", OType.WINDOW, 2.40f, 2.15f, 0f),
+    StdOpening("Fenêtre 60×60 (WC)", OType.WINDOW, 0.60f, 0.60f, 1.40f), StdOpening("Fenêtre 90×105", OType.WINDOW, 0.90f, 1.05f, 0.95f),
+    StdOpening("Fenêtre 120×120", OType.WINDOW, 1.20f, 1.20f, 0.90f), StdOpening("Fenêtre 140×135", OType.WINDOW, 1.40f, 1.35f, 0.90f),
+    StdOpening("Fenêtre cintrée 90×140", OType.WINDOW, 0.90f, 1.40f, 0.90f, OShape.ARCH), StdOpening("Fenêtre ronde Ø60", OType.WINDOW, 0.60f, 0.60f, 1.50f, OShape.ROUND)
+)
+val SURF_MATS = listOf(Mat.GAZON, Mat.TAPIS, Mat.CARRELAGE, Mat.PARQUET, Mat.GRAVIER, Mat.PAVES, Mat.EAU, Mat.BETON)
+
+/** Surfaces décoratives (posées comme des dalles très fines). */
+class SurfPreset(val label: String, val mat: Mat, val t: Float, val z: Float)
+val SURF_PRESETS = listOf(
+    SurfPreset("Gazon", Mat.GAZON, 0.04f, 0f), SurfPreset("Tapis", Mat.TAPIS, 0.02f, 0f),
+    SurfPreset("Carrelage", Mat.CARRELAGE, 0.02f, 0f), SurfPreset("Parquet", Mat.PARQUET, 0.02f, 0f),
+    SurfPreset("Gravier", Mat.GRAVIER, 0.04f, 0f), SurfPreset("Pavés / terrasse", Mat.PAVES, 0.05f, 0f),
+    SurfPreset("Piscine / eau", Mat.EAU, 0.03f, 0f)
+)
+
+enum class DecoCat(val label: String) {
+    SALON("Salon"), CHAMBRE("Chambre"), CUISINE("Cuisine"), BAIN("Salle d'eau"), JARDIN("Jardin"), EXT("Extérieur")
+}
+
+/** Objets de décoration : nom, icône (plan 2D), catégorie, dimensions par défaut (m), rond ou non. */
+enum class DecoType(val label: String, val icon: String, val cat: DecoCat, val w: Float, val d: Float, val h: Float, val round: Boolean = false) {
+    SOFA("Canapé", "🛋", DecoCat.SALON, 2.0f, 0.9f, 0.85f),
+    ARMCHAIR("Fauteuil", "💺", DecoCat.SALON, 0.85f, 0.85f, 0.85f),
+    COFFEE_TABLE("Table basse", "▭", DecoCat.SALON, 1.0f, 0.6f, 0.4f),
+    TV_UNIT("Meuble TV", "📺", DecoCat.SALON, 1.6f, 0.4f, 0.5f),
+    SHELF("Bibliothèque", "📚", DecoCat.SALON, 0.9f, 0.3f, 1.9f),
+    DINING("Table à manger", "🍽", DecoCat.SALON, 1.6f, 0.9f, 0.75f),
+    CHAIR("Chaise", "💺", DecoCat.SALON, 0.45f, 0.45f, 0.9f),
+    BED2("Lit double", "🛏", DecoCat.CHAMBRE, 1.6f, 2.0f, 0.55f),
+    BED1("Lit simple", "🛏", DecoCat.CHAMBRE, 0.9f, 2.0f, 0.5f),
+    WARDROBE("Armoire", "🚪", DecoCat.CHAMBRE, 1.2f, 0.6f, 2.0f),
+    NIGHT("Chevet", "▫", DecoCat.CHAMBRE, 0.45f, 0.4f, 0.5f),
+    DESK("Bureau", "🖥", DecoCat.CHAMBRE, 1.4f, 0.7f, 0.75f),
+    COUNTER("Plan de travail", "🍳", DecoCat.CUISINE, 2.4f, 0.6f, 0.9f),
+    ISLAND("Îlot central", "▭", DecoCat.CUISINE, 1.8f, 0.9f, 0.9f),
+    FRIDGE("Réfrigérateur", "🧊", DecoCat.CUISINE, 0.7f, 0.7f, 1.8f),
+    STOVE("Cuisinière", "🔥", DecoCat.CUISINE, 0.6f, 0.6f, 0.9f),
+    BATH("Baignoire", "🛁", DecoCat.BAIN, 1.7f, 0.75f, 0.55f),
+    SHOWER("Douche", "🚿", DecoCat.BAIN, 0.9f, 0.9f, 2.0f),
+    WC("WC", "🚽", DecoCat.BAIN, 0.4f, 0.7f, 0.75f),
+    BASIN("Lavabo", "🚰", DecoCat.BAIN, 0.6f, 0.5f, 0.85f),
+    TREE("Arbre", "🌳", DecoCat.JARDIN, 2.5f, 2.5f, 4.0f, true),
+    PALM("Palmier", "🌴", DecoCat.JARDIN, 2.0f, 2.0f, 4.5f, true),
+    BUSH("Buisson", "🌿", DecoCat.JARDIN, 1.0f, 1.0f, 0.9f, true),
+    HEDGE("Haie", "🌿", DecoCat.JARDIN, 2.0f, 0.6f, 1.2f),
+    FLOWERS("Massif de fleurs", "🌷", DecoCat.JARDIN, 1.5f, 0.8f, 0.3f),
+    POT("Pot de fleurs", "🌷", DecoCat.JARDIN, 0.4f, 0.4f, 0.5f, true),
+    CAR("Voiture", "🚗", DecoCat.EXT, 4.5f, 1.8f, 1.5f),
+    PARASOL("Parasol", "⛱", DecoCat.EXT, 2.0f, 2.0f, 2.4f, true),
+    LOUNGER("Transat", "🏖", DecoCat.EXT, 0.7f, 1.9f, 0.45f),
+    BBQ("Barbecue", "🍖", DecoCat.EXT, 0.9f, 0.5f, 0.9f),
+    TABLE_EXT("Table de jardin", "🍽", DecoCat.EXT, 1.4f, 0.9f, 0.75f),
+    LAMP("Lampadaire", "💡", DecoCat.EXT, 0.3f, 0.3f, 2.0f, true)
+}
+
+data class Deco(val id: Long, val type: DecoType, val x: Float, val y: Float, val w: Float, val d: Float, val h: Float, val rot: Float = 0f, val tint: Int = -1)
 val TINTS = listOf(0xFFFFFFFF, 0xFFF5E6C8, 0xFFE3C9A0, 0xFFD9A441, 0xFFC46B5A, 0xFFA9BFA0, 0xFFB8D0E6, 0xFF9E9E9E, 0xFF4A4F55).map { it.toInt() }
 
 /** Catégories de mur : préréglages (épaisseur, hauteur, matériau, chaînage haut). */
@@ -50,18 +117,19 @@ data class Wall(
     val id: Long, val ax: Float, val ay: Float, val bx: Float, val by: Float,
     val h: Float = 2.5f, val t: Float = 0.2f, val mat: Mat = Mat.ENDUIT, val tint: Int = -1,
     val chainH: Float = 0f, val chainMat: Mat = Mat.BETON,
-    val cat: WallCat = WallCat.PORTEUR, val chainBotH: Float = 0f, val chainExtra: Float = 0.03f
+    val cat: WallCat = WallCat.PORTEUR, val chainBotH: Float = 0f, val chainExtra: Float = 0.03f,
+    val chainRound: Boolean = false
 ) { val len: Float get() = hypot(bx - ax, by - ay) }
 
 data class Opening(
     val id: Long, val wallId: Long, val t: Float, val type: OType,
-    val w: Float, val sill: Float, val h: Float, val mat: Mat, val tint: Int = -1
+    val w: Float, val sill: Float, val h: Float, val mat: Mat, val tint: Int = -1, val shape: OShape = OShape.RECT
 )
 
 data class Poteau(val id: Long, val x: Float, val y: Float, val size: Float = 0.3f, val depth: Float = 0.3f, val round: Boolean = false, val h: Float = 2.5f, val mat: Mat = Mat.BETON, val tint: Int = -1)
 
 /** Dalle : polygone (points en m), niveau bas z, épaisseur t. */
-data class Slab(val id: Long, val pts: List<Pair<Float, Float>>, val z: Float = 0f, val t: Float = 0.15f, val mat: Mat = Mat.BETON, val tint: Int = -1)
+data class Slab(val id: Long, val pts: List<Pair<Float, Float>>, val z: Float = 0f, val t: Float = 0.15f, val mat: Mat = Mat.BETON, val tint: Int = -1, val name: String = "Dalle")
 
 data class Roof(
     val enabled: Boolean = false, val type: RoofType = RoofType.GABLE, val ridgeX: Boolean = true,
@@ -73,6 +141,7 @@ sealed class Sel {
     data class O(val id: Long) : Sel()
     data class C(val id: Long) : Sel()
     data class S(val id: Long) : Sel()
+    data class D(val id: Long) : Sel()
 }
 
 val FACADES = listOf("Sud" to 0f, "Ouest" to (PI / 2).toFloat(), "Nord" to PI.toFloat(), "Est" to (3 * PI / 2).toFloat())
@@ -115,13 +184,16 @@ fun polyArea(pts: List<Pair<Float, Float>>): Float {
     return abs(a) / 2
 }
 
-private class Snap(val walls: List<Wall>, val openings: List<Opening>, val columns: List<Poteau>, val slabs: List<Slab>)
+private class Snap(val walls: List<Wall>, val openings: List<Opening>, val columns: List<Poteau>, val slabs: List<Slab>, val decos: List<Deco>)
 
 class Project {
     val walls = mutableStateListOf<Wall>()
     val openings = mutableStateListOf<Opening>()
     val columns = mutableStateListOf<Poteau>()
     val slabs = mutableStateListOf<Slab>()
+    val decos = mutableStateListOf<Deco>()
+    var tplSurf by mutableStateOf(Slab(0, emptyList(), z = 0f, t = 0.04f, mat = Mat.GAZON, name = "Gazon"))
+    var tplDeco by mutableStateOf(DecoType.SOFA)
     var roof by mutableStateOf(Roof())
     var multi by mutableStateOf<List<Sel>>(emptyList())
     var sel: Sel?
@@ -139,7 +211,7 @@ class Project {
     }
 
     fun selectAll() {
-        multi = walls.map { Sel.W(it.id) } + columns.map { Sel.C(it.id) } + slabs.map { Sel.S(it.id) }
+        multi = walls.map { Sel.W(it.id) } + columns.map { Sel.C(it.id) } + slabs.map { Sel.S(it.id) } + decos.map { Sel.D(it.id) }
     }
     var tplWall by mutableStateOf(Wall(0, 0f, 0f, 0f, 0f))
     var tplCol by mutableStateOf(Poteau(0, 0f, 0f))
@@ -150,7 +222,7 @@ class Project {
     private var nextId = 1L
 
     private fun snapshot() {
-        history.addLast(Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList()))
+        history.addLast(Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList(), decos.toList()))
         if (history.size > 50) history.removeFirst()
     }
 
@@ -160,6 +232,7 @@ class Project {
         openings.clear(); openings.addAll(s.openings)
         columns.clear(); columns.addAll(s.columns)
         slabs.clear(); slabs.addAll(s.slabs)
+        decos.clear(); decos.addAll(s.decos)
         sel = null
     }
 
@@ -177,6 +250,18 @@ class Project {
     fun updateWall(w: Wall) { val i = walls.indexOfFirst { it.id == w.id }; if (i >= 0) walls[i] = w }
     fun updateOpening(o: Opening) { val i = openings.indexOfFirst { it.id == o.id }; if (i >= 0) openings[i] = o }
     fun updateColumn(c: Poteau) { val i = columns.indexOfFirst { it.id == c.id }; if (i >= 0) columns[i] = c }
+    fun addSurface(pts: List<Pair<Float, Float>>) { snapshot(); val id = nextId++; slabs.add(tplSurf.copy(id = id, pts = pts)); sel = Sel.S(id) }
+    fun addDeco(x: Float, y: Float) {
+        val (sx, sy) = snap(x, y); snapshot()
+        val id = nextId++; val t = tplDeco
+        decos.add(Deco(id, t, sx, sy, t.w, t.d, t.h)); sel = Sel.D(id)
+    }
+    fun updateDeco(d: Deco) { val i = decos.indexOfFirst { it.id == d.id }; if (i >= 0) decos[i] = d }
+    fun duplicateDeco(id: Long) {
+        val d = decos.firstOrNull { it.id == id } ?: return
+        snapshot(); val nid = nextId++
+        decos.add(d.copy(id = nid, x = d.x + 0.5f, y = d.y + 0.5f)); sel = Sel.D(nid)
+    }
     fun updateSlab(s: Slab) { val i = slabs.indexOfFirst { it.id == s.id }; if (i >= 0) slabs[i] = s }
 
     fun deleteSel() {
@@ -189,6 +274,7 @@ class Project {
                 is Sel.O -> { openings.removeAll { it.id == s.id } }
                 is Sel.C -> { columns.removeAll { it.id == s.id } }
                 is Sel.S -> { slabs.removeAll { it.id == s.id } }
+                is Sel.D -> { decos.removeAll { it.id == s.id } }
             }
         }
         multi = emptyList()
@@ -525,6 +611,191 @@ class Project {
         return null
     }
 
+    // ---- Ajouter / Soustraire ----
+    var subtractOn by mutableStateOf(false)
+
+    private fun segParam(ax: Float, ay: Float, bx: Float, by: Float, cx: Float, cy: Float, dx: Float, dy: Float): Float? {
+        val rx = bx - ax; val ry = by - ay; val sx = dx - cx; val sy = dy - cy
+        val den = rx * sy - ry * sx
+        if (abs(den) < 1e-9f) return null
+        val qx = cx - ax; val qy = cy - ay
+        val t = (qx * sy - qy * sx) / den
+        val u = (qx * ry - qy * rx) / den
+        return if (t > 0f && t < 1f && u >= 0f && u <= 1f) t else null
+    }
+
+    /** Retire des murs la partie qui se trouve dans la forme (démolition) ; les ouvertures suivent ou disparaissent. */
+    fun subtractFromWalls(pts: List<Pair<Float, Float>>): String {
+        if (pts.size < 3) return "Forme invalide"
+        snapshot()
+        var changed = 0
+        for (w in walls.toList()) {
+            val l = w.len
+            if (l < 1e-3f) continue
+            val ts = ArrayList<Float>(); ts.add(0f); ts.add(1f)
+            for (i in pts.indices) {
+                val a = pts[i]; val b = pts[(i + 1) % pts.size]
+                segParam(w.ax, w.ay, w.bx, w.by, a.first, a.second, b.first, b.second)?.let { ts.add(it) }
+            }
+            ts.sort()
+            val keep = ArrayList<Pair<Float, Float>>()
+            for (i in 0 until ts.size - 1) {
+                val t0 = ts[i]; val t1 = ts[i + 1]
+                if (t1 - t0 < 1e-4f) continue
+                val tm = (t0 + t1) / 2
+                if (!inside(pts, w.ax + (w.bx - w.ax) * tm, w.ay + (w.by - w.ay) * tm)) keep.add(t0 to t1)
+            }
+            val merged = ArrayList<Pair<Float, Float>>()
+            for (k in keep) {
+                if (merged.isNotEmpty() && abs(merged[merged.size - 1].second - k.first) < 1e-4f) merged[merged.size - 1] = merged[merged.size - 1].first to k.second
+                else merged.add(k)
+            }
+            if (merged.size == 1 && merged[0].first < 1e-4f && merged[0].second > 1f - 1e-4f) continue
+            changed++
+            val ids = ArrayList<Long>()
+            walls.removeAll { it.id == w.id }
+            for ((idx, seg) in merged.withIndex()) {
+                val nid = if (idx == 0) w.id else nextId++
+                ids.add(nid)
+                walls.add(w.copy(id = nid,
+                    ax = r2(w.ax + (w.bx - w.ax) * seg.first), ay = r2(w.ay + (w.by - w.ay) * seg.first),
+                    bx = r2(w.ax + (w.bx - w.ax) * seg.second), by = r2(w.ay + (w.by - w.ay) * seg.second)))
+            }
+            for (o in openings.toList()) {
+                if (o.wallId != w.id) continue
+                val half = o.w / 2 / l
+                var placed = false
+                for ((idx, seg) in merged.withIndex()) {
+                    if (o.t - half >= seg.first - 1e-4f && o.t + half <= seg.second + 1e-4f) {
+                        updateOpening(o.copy(wallId = ids[idx], t = ((o.t - seg.first) / (seg.second - seg.first)).coerceIn(0.01f, 0.99f)))
+                        placed = true; break
+                    }
+                }
+                if (!placed) openings.remove(o)
+            }
+        }
+        if (changed == 0) { history.removeLast(); return "La forme ne touche aucun mur" }
+        multi = emptyList()
+        return "$changed mur(s) modifié(s) : partie dans la forme retirée"
+    }
+
+    private fun isConvex(p: List<Pair<Float, Float>>): Boolean {
+        var sign = 0
+        for (i in p.indices) {
+            val a = p[i]; val b = p[(i + 1) % p.size]; val c = p[(i + 2) % p.size]
+            val cr = (b.first - a.first) * (c.second - b.second) - (b.second - a.second) * (c.first - b.first)
+            if (abs(cr) < 1e-6f) continue
+            val sg = if (cr > 0) 1 else -1
+            if (sign == 0) sign = sg else if (sg != sign) return false
+        }
+        return true
+    }
+
+    private fun earClip(p: List<Pair<Float, Float>>): List<List<Pair<Float, Float>>> {
+        val n = p.size
+        if (n < 3) return emptyList()
+        val idx = (0 until n).toMutableList()
+        if (polyAreaSigned(p) < 0) idx.reverse()
+        val out = ArrayList<List<Pair<Float, Float>>>()
+        var guard = 0
+        while (idx.size > 3 && guard++ < 2000) {
+            var clipped = false
+            for (k in idx.indices) {
+                val a = idx[(k + idx.size - 1) % idx.size]; val b = idx[k]; val c = idx[(k + 1) % idx.size]
+                val cr = (p[b].first - p[a].first) * (p[c].second - p[a].second) - (p[b].second - p[a].second) * (p[c].first - p[a].first)
+                if (cr <= 1e-6f) continue
+                var hit = false
+                for (m in idx) {
+                    if (m == a || m == b || m == c) continue
+                    if (inside(listOf(p[a], p[b], p[c]), p[m].first, p[m].second)) { hit = true; break }
+                }
+                if (hit) continue
+                out.add(listOf(p[a], p[b], p[c])); idx.removeAt(k); clipped = true; break
+            }
+            if (!clipped) break
+        }
+        if (idx.size == 3) out.add(listOf(p[idx[0]], p[idx[1]], p[idx[2]]))
+        return out
+    }
+
+    private fun polyAreaSigned(p: List<Pair<Float, Float>>): Float {
+        var a = 0f
+        for (i in p.indices) { val j = (i + 1) % p.size; a += p[i].first * p[j].second - p[j].first * p[i].second }
+        return a / 2
+    }
+
+    /** Découpe un polygone par la droite (a→b) : garde le côté intérieur (gauche) ou extérieur. */
+    private fun clipSide(poly: List<Pair<Float, Float>>, a: Pair<Float, Float>, b: Pair<Float, Float>, keepInside: Boolean): List<Pair<Float, Float>> {
+        fun f(p: Pair<Float, Float>) = (b.first - a.first) * (p.second - a.second) - (b.second - a.second) * (p.first - a.first)
+        val out = ArrayList<Pair<Float, Float>>()
+        for (i in poly.indices) {
+            val cur = poly[i]; val prev = poly[(i + poly.size - 1) % poly.size]
+            val fc = if (keepInside) f(cur) else -f(cur)
+            val fp = if (keepInside) f(prev) else -f(prev)
+            if (fc >= 0f) {
+                if (fp < 0f) { val t = fp / (fp - fc); out.add((prev.first + (cur.first - prev.first) * t) to (prev.second + (cur.second - prev.second) * t)) }
+                out.add(cur)
+            } else if (fp >= 0f) {
+                val t = fp / (fp - fc); out.add((prev.first + (cur.first - prev.first) * t) to (prev.second + (cur.second - prev.second) * t))
+            }
+        }
+        return out
+    }
+
+    private fun diffConvex(subject: List<Pair<Float, Float>>, clipIn: List<Pair<Float, Float>>): List<List<Pair<Float, Float>>> {
+        val clip = if (polyAreaSigned(clipIn) < 0) clipIn.reversed() else clipIn
+        var rest = subject
+        val pieces = ArrayList<List<Pair<Float, Float>>>()
+        for (i in clip.indices) {
+            if (rest.size < 3) break
+            val a = clip[i]; val b = clip[(i + 1) % clip.size]
+            val outside = clipSide(rest, a, b, false)
+            if (outside.size >= 3 && polyArea(outside) > 1e-3f) pieces.add(outside)
+            rest = clipSide(rest, a, b, true)
+        }
+        return pieces
+    }
+
+    /** Retire une forme des dalles (ou des surfaces gazon/tapis si surfaces = true). */
+    fun subtractFromSlabs(pts: List<Pair<Float, Float>>, surfaces: Boolean): String {
+        if (pts.size < 3) return "Forme invalide"
+        val parts = if (isConvex(pts)) listOf(pts) else earClip(pts)
+        val targets = slabs.filter { (it.name != "Dalle") == surfaces }
+        if (parts.isEmpty() || targets.isEmpty()) return "Rien à soustraire"
+        snapshot()
+        var changed = 0
+        for (sl in targets) {
+            var pieces: List<List<Pair<Float, Float>>> = listOf(sl.pts)
+            for (part in parts) {
+                val next = ArrayList<List<Pair<Float, Float>>>()
+                for (pc in pieces) next.addAll(diffConvex(pc, part))
+                pieces = next
+            }
+            val a1 = pieces.fold(0f) { acc, pc -> acc + polyArea(pc) }
+            if (abs(polyArea(sl.pts) - a1) < 1e-3f) continue
+            changed++
+            val i = slabs.indexOfFirst { it.id == sl.id }
+            if (i >= 0) slabs.removeAt(i)
+            pieces.filter { it.size >= 3 && polyArea(it) > 0.01f }.forEachIndexed { k, pc ->
+                val rounded = pc.map { r2(it.first) to r2(it.second) }
+                slabs.add(if (k == 0) sl.copy(pts = rounded) else sl.copy(id = nextId++, pts = rounded))
+            }
+        }
+        if (changed == 0) { history.removeLast(); return "La forme ne touche aucune surface" }
+        multi = emptyList()
+        return "$changed élément(s) découpé(s)"
+    }
+
+    /** Longueur (X) et largeur (Y) d'une dalle ou surface : redimensionne depuis le coin haut-gauche. */
+    fun resizeSlab(id: Long, newW: Float?, newD: Float?) {
+        val sl = slabs.firstOrNull { it.id == id } ?: return
+        val x0 = sl.pts.minOf { it.first }; val y0 = sl.pts.minOf { it.second }
+        val w0 = (sl.pts.maxOf { it.first } - x0).coerceAtLeast(0.01f); val d0 = (sl.pts.maxOf { it.second } - y0).coerceAtLeast(0.01f)
+        val kx = if (newW != null && newW > 0.05f) newW / w0 else 1f
+        val ky = if (newD != null && newD > 0.05f) newD / d0 else 1f
+        updateSlab(sl.copy(pts = sl.pts.map { (x0 + (it.first - x0) * kx) to (y0 + (it.second - y0) * ky) }))
+    }
+
     // ---- sauvegarde / chargement (JSON) ----
     fun toJson(): String {
         val root = JSONObject()
@@ -537,7 +808,7 @@ class Project {
             o.put("bx", w.bx.toDouble()); o.put("by", w.by.toDouble())
             o.put("h", w.h.toDouble()); o.put("t", w.t.toDouble()); o.put("mat", w.mat.name); o.put("tint", w.tint)
             o.put("chainH", w.chainH.toDouble()); o.put("chainMat", w.chainMat.name); o.put("cat", w.cat.name)
-            o.put("chainBotH", w.chainBotH.toDouble()); o.put("chainExtra", w.chainExtra.toDouble())
+            o.put("chainBotH", w.chainBotH.toDouble()); o.put("chainExtra", w.chainExtra.toDouble()); o.put("chainRound", w.chainRound)
             wa.put(o)
         }
         root.put("walls", wa)
@@ -546,7 +817,7 @@ class Project {
             val o = JSONObject()
             o.put("id", op.id); o.put("wallId", op.wallId); o.put("t", op.t.toDouble()); o.put("type", op.type.name)
             o.put("w", op.w.toDouble()); o.put("sill", op.sill.toDouble()); o.put("h", op.h.toDouble())
-            o.put("mat", op.mat.name); o.put("tint", op.tint)
+            o.put("mat", op.mat.name); o.put("tint", op.tint); o.put("shape", op.shape.name)
             oa.put(o)
         }
         root.put("openings", oa)
@@ -565,10 +836,18 @@ class Project {
             val pa = JSONArray()
             for (pt in sl.pts) { pa.put(pt.first.toDouble()); pa.put(pt.second.toDouble()) }
             o.put("id", sl.id); o.put("pts", pa); o.put("z", sl.z.toDouble()); o.put("t", sl.t.toDouble())
-            o.put("mat", sl.mat.name); o.put("tint", sl.tint)
+            o.put("mat", sl.mat.name); o.put("tint", sl.tint); o.put("name", sl.name)
             sa.put(o)
         }
         root.put("slabs", sa)
+        val da = JSONArray()
+        for (dc in decos) {
+            val o = JSONObject()
+            o.put("id", dc.id); o.put("type", dc.type.name); o.put("x", dc.x.toDouble()); o.put("y", dc.y.toDouble())
+            o.put("w", dc.w.toDouble()); o.put("d", dc.d.toDouble()); o.put("h", dc.h.toDouble()); o.put("rot", dc.rot.toDouble()); o.put("tint", dc.tint)
+            da.put(o)
+        }
+        root.put("decos", da)
         val r = JSONObject()
         r.put("enabled", roof.enabled); r.put("type", roof.type.name); r.put("ridgeX", roof.ridgeX)
         r.put("pitch", roof.pitch.toDouble()); r.put("overhang", roof.overhang.toDouble()); r.put("thick", roof.thick.toDouble())
@@ -579,7 +858,7 @@ class Project {
 
     fun fromJson(txt: String) {
         val root = JSONObject(txt)
-        walls.clear(); openings.clear(); columns.clear(); slabs.clear(); history.clear(); multi = emptyList()
+        walls.clear(); openings.clear(); columns.clear(); slabs.clear(); decos.clear(); history.clear(); multi = emptyList()
         var maxId = 0L
         root.optJSONArray("walls")?.let { a ->
             for (i in 0 until a.length()) {
@@ -588,7 +867,8 @@ class Project {
                     id = o.getLong("id"), ax = o.fl("ax", 0f), ay = o.fl("ay", 0f), bx = o.fl("bx", 0f), by = o.fl("by", 0f),
                     h = o.fl("h", 2.5f), t = o.fl("t", 0.2f), mat = o.enm("mat", Mat.ENDUIT), tint = o.tn("tint"),
                     chainH = o.fl("chainH", 0f), chainMat = o.enm("chainMat", Mat.BETON), cat = o.enm("cat", WallCat.PORTEUR),
-                    chainBotH = o.fl("chainBotH", 0f), chainExtra = o.fl("chainExtra", 0.03f)))
+                    chainBotH = o.fl("chainBotH", 0f), chainExtra = o.fl("chainExtra", 0.03f),
+                    chainRound = o.optBoolean("chainRound", false)))
                 maxId = max(maxId, o.getLong("id"))
             }
         }
@@ -597,7 +877,8 @@ class Project {
                 val o = a.getJSONObject(i)
                 openings.add(Opening(
                     id = o.getLong("id"), wallId = o.getLong("wallId"), t = o.fl("t", 0.5f), type = o.enm("type", OType.DOOR),
-                    w = o.fl("w", 0.9f), sill = o.fl("sill", 0f), h = o.fl("h", 2.05f), mat = o.enm("mat", Mat.BOIS), tint = o.tn("tint")))
+                    w = o.fl("w", 0.9f), sill = o.fl("sill", 0f), h = o.fl("h", 2.05f), mat = o.enm("mat", Mat.BOIS), tint = o.tn("tint"),
+                    shape = o.enm("shape", OShape.RECT)))
                 maxId = max(maxId, o.getLong("id"))
             }
         }
@@ -619,7 +900,17 @@ class Project {
                 while (k + 1 < pa.length()) { pts.add(pa.getDouble(k).toFloat() to pa.getDouble(k + 1).toFloat()); k += 2 }
                 slabs.add(Slab(
                     id = o.getLong("id"), pts = pts, z = o.fl("z", 0f), t = o.fl("t", 0.15f),
-                    mat = o.enm("mat", Mat.BETON), tint = o.tn("tint")))
+                    mat = o.enm("mat", Mat.BETON), tint = o.tn("tint"), name = o.optString("name", "Dalle")))
+                maxId = max(maxId, o.getLong("id"))
+            }
+        }
+        root.optJSONArray("decos")?.let { a ->
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                val t = o.enm("type", DecoType.SOFA)
+                decos.add(Deco(
+                    id = o.getLong("id"), type = t, x = o.fl("x", 0f), y = o.fl("y", 0f),
+                    w = o.fl("w", t.w), d = o.fl("d", t.d), h = o.fl("h", t.h), rot = o.fl("rot", 0f), tint = o.tn("tint")))
                 maxId = max(maxId, o.getLong("id"))
             }
         }
@@ -662,6 +953,13 @@ class Project {
     fun pick(x: Float, y: Float): Sel? {
         openings.firstOrNull { op -> opCenter(op)?.let { hypot(x - it.first, y - it.second) < op.w / 2 } ?: false }?.let { return Sel.O(it.id) }
         columns.firstOrNull { abs(x - it.x) <= it.size / 2 + 0.1f && abs(y - it.y) <= it.depth / 2 + 0.1f }?.let { return Sel.C(it.id) }
+        decos.lastOrNull { d ->
+            val r = -Math.toRadians(d.rot.toDouble())
+            val dx = x - d.x; val dy = y - d.y
+            val u = dx * cos(r).toFloat() - dy * sin(r).toFloat()
+            val v = dx * sin(r).toFloat() + dy * cos(r).toFloat()
+            abs(u) <= d.w / 2 + 0.05f && abs(v) <= d.d / 2 + 0.05f
+        }?.let { return Sel.D(it.id) }
         nearestWall(x, y, 0.35f)?.let { return Sel.W(it.first.id) }
         slabs.lastOrNull { inside(it.pts, x, y) }?.let { return Sel.S(it.id) }
         return null
@@ -679,11 +977,12 @@ class Project {
     private var mvCol: Poteau? = null
     private var mvOp: Opening? = null
     private var mvSlab: Slab? = null
+    private var mvDeco: Deco? = null
 
     fun moveBegin(x: Float, y: Float): Boolean {
         val s = pick(x, y) ?: return false
         snapshot(); sel = s; mvStart = x to y
-        mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvLinked = emptyList(); mvMode = 0
+        mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvLinked = emptyList(); mvMode = 0
         when (s) {
             is Sel.W -> {
                 val w = walls.first { it.id == s.id }; mvWall = w
@@ -707,6 +1006,7 @@ class Project {
             is Sel.C -> mvCol = columns.first { it.id == s.id }
             is Sel.O -> mvOp = openings.first { it.id == s.id }
             is Sel.S -> mvSlab = slabs.first { it.id == s.id }
+            is Sel.D -> mvDeco = decos.first { it.id == s.id }
         }
         return true
     }
@@ -729,6 +1029,7 @@ class Project {
             }
         }
         mvCol?.let { updateColumn(it.copy(x = it.x + dx, y = it.y + dy)) }
+        mvDeco?.let { updateDeco(it.copy(x = it.x + dx, y = it.y + dy)) }
         mvSlab?.let { s -> updateSlab(s.copy(pts = s.pts.map { (it.first + dx) to (it.second + dy) })) }
         mvOp?.let { o ->
             val wl = walls.firstOrNull { it.id == o.wallId } ?: return
@@ -746,6 +1047,7 @@ class Project {
         for (w in walls) { xs.add(w.ax); xs.add(w.bx); ys.add(w.ay); ys.add(w.by) }
         for (c in columns) { xs.add(c.x); ys.add(c.y) }
         for (s in slabs) for (p in s.pts) { xs.add(p.first); ys.add(p.second) }
+        for (d in decos) { xs.add(d.x - d.w / 2); xs.add(d.x + d.w / 2); ys.add(d.y - d.d / 2); ys.add(d.y + d.d / 2) }
         if (xs.isEmpty()) return floatArrayOf(0f, 0f, 10f, 8f)
         return floatArrayOf(xs.min(), ys.min(), xs.max(), ys.max())
     }

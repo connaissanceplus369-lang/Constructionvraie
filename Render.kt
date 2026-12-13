@@ -32,7 +32,7 @@ object Render {
     }
 
     // ------------------------------------------------------------------ PLAN 2D
-    fun plan(c: Canvas, p: Project, w: Float, h: Float, s: Float, ox: Float, oy: Float, draft: List<Wall> = emptyList(), sels: List<Sel> = emptyList()) {
+    fun plan(c: Canvas, p: Project, w: Float, h: Float, s: Float, ox: Float, oy: Float, draft: List<Wall> = emptyList(), sels: List<Sel> = emptyList(), draftColor: Int = 0x881E88E5.toInt()) {
         val u = min(w, h) / 900f
         fun sx(x: Float) = x * s + ox
         fun sy(y: Float) = y * s + oy
@@ -54,11 +54,11 @@ object Render {
                 close()
             }
             val bc = sl.mat.base
-            c.drawPath(path, paint(Color.argb(110, Color.red(bc), Color.green(bc), Color.blue(bc))))
+            c.drawPath(path, paint(Color.argb(if (sl.name != "Dalle") 200 else 110, Color.red(bc), Color.green(bc), Color.blue(bc))))
             c.drawPath(path, paint(0xFF607D8B.toInt(), Paint.Style.STROKE, 2f * u))
             if (Sel.S(sl.id) in sels) c.drawPath(path, hi)
             val mx = sl.pts.map { it.first }.average().toFloat(); val my = sl.pts.map { it.second }.average().toFloat()
-            c.drawText("Dalle %.1f m²".format(polyArea(sl.pts)), sx(mx), sy(my), ap)
+            c.drawText("${sl.name} %.1f m²".format(polyArea(sl.pts)), sx(mx), sy(my), ap)
         }
         for (wl in p.walls) {
             c.drawPath(quad(corners(p, wl)), paint(dark(wl.mat.base, 0.45f)))
@@ -96,6 +96,20 @@ object Render {
             c.drawLine(r.left, r.top, r.right, r.bottom, xp); c.drawLine(r.right, r.top, r.left, r.bottom, xp)
             if (Sel.C(col.id) in sels) { if (col.round) c.drawOval(r, hi) else c.drawRect(r, hi) }
         }
+        for (dc in p.decos) {
+            c.save()
+            c.translate(sx(dc.x), sy(dc.y)); c.rotate(dc.rot)
+            val rw = dc.w * s / 2; val rd = dc.d * s / 2
+            val rect = RectF(-rw, -rd, rw, rd)
+            val fill = paint(decoPlanColor(dc.type))
+            val outline = paint(0xFF8D6E63.toInt(), Paint.Style.STROKE, 2f * u)
+            if (dc.type.round) { c.drawOval(rect, fill); c.drawOval(rect, outline) }
+            else { c.drawRoundRect(rect, 6f * u, 6f * u, fill); c.drawRoundRect(rect, 6f * u, 6f * u, outline) }
+            val ip = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = (min(rw, rd) * 1.2f).coerceIn(14f * u, 70f * u); textAlign = Paint.Align.CENTER }
+            c.drawText(dc.type.icon, 0f, ip.textSize * 0.35f, ip)
+            if (Sel.D(dc.id) in sels) c.drawRect(rect, hi)
+            c.restore()
+        }
         val eqP = paint(0xFF2E7D32.toInt(), Paint.Style.STROKE, 2.5f * u)
         val angP = paint(0xFF2E7D32.toInt()).apply { textSize = 20f * u; textAlign = Paint.Align.CENTER }
         for (j in p.joints()) {
@@ -124,7 +138,7 @@ object Render {
             c.drawText("%.2f m".format(wl.len), sx(mx), sy(my) + 8f * u, tp)
         }
         p.walls.forEach { label(it) }
-        for (d in draft) { c.drawPath(quad(corners(p, d)), paint(0x881E88E5.toInt())); label(d) }
+        for (d in draft) { c.drawPath(quad(corners(p, d)), paint(draftColor)); label(d) }
     }
 
     // ------------------------------------------------------------------ 3D
@@ -211,6 +225,142 @@ object Render {
         if (r.type == RoofType.HIP) { fascia(pt(a0, b1, zt), pt(a0, b0, zt), b1 - b0); fascia(pt(a1, b0, zt), pt(a1, b1, zt), b1 - b0) }
     }
 
+    private fun decoPlanColor(t: DecoType): Int = when (t.cat) {
+        DecoCat.SALON -> 0xFFD7CCC8.toInt(); DecoCat.CHAMBRE -> 0xFFE8DCC4.toInt(); DecoCat.CUISINE -> 0xFFEEEEEE.toInt()
+        DecoCat.BAIN -> 0xFFD6EEF7.toInt(); DecoCat.JARDIN -> 0xFFC5E1A5.toInt(); DecoCat.EXT -> 0xFFCFD8DC.toInt()
+    }
+
+    private fun cl(v: Long): Int = v.toInt()
+
+    private fun decoMain(t: DecoType): Int = when (t) {
+        DecoType.CAR -> cl(0xFFC62828)
+        DecoType.PARASOL -> cl(0xFFE57373)
+        DecoType.COFFEE_TABLE, DecoType.DINING, DecoType.DESK, DecoType.SHELF, DecoType.WARDROBE, DecoType.NIGHT,
+        DecoType.TV_UNIT, DecoType.TABLE_EXT, DecoType.CHAIR -> cl(0xFFB27B45)
+        else -> when (t.cat) {
+            DecoCat.SALON -> cl(0xFF7A8EA3); DecoCat.CHAMBRE -> cl(0xFFC8B79E); DecoCat.CUISINE -> cl(0xFFE0E0E0)
+            DecoCat.BAIN -> cl(0xFFF5F5F5); DecoCat.JARDIN -> cl(0xFF4C9A3A); DecoCat.EXT -> cl(0xFF9E9E9E)
+        }
+    }
+
+    /** Élément d'un objet : boîte ou cylindre, position et taille en fraction de l'objet (couleur 0 = couleur principale). */
+    private class Part(val cyl: Boolean, val cx: Float, val cy: Float, val sx: Float, val sy: Float, val z0: Float, val z1: Float, val col: Int)
+
+    private fun parts(t: DecoType): List<Part> {
+        val l = ArrayList<Part>()
+        fun box(cx: Float, cy: Float, sx: Float, sy: Float, z0: Float, z1: Float, col: Int = 0) { l.add(Part(false, cx, cy, sx, sy, z0, z1, col)) }
+        fun cyl(cx: Float, cy: Float, sx: Float, sy: Float, z0: Float, z1: Float, col: Int = 0) { l.add(Part(true, cx, cy, sx, sy, z0, z1, col)) }
+        fun legs(z1: Float, inset: Float = 0.45f, s: Float = 0.07f) {
+            for (a in listOf(-1f, 1f)) for (b in listOf(-1f, 1f)) box(a * inset, b * inset, s, s, 0f, z1)
+        }
+        when (t) {
+            DecoType.SOFA, DecoType.ARMCHAIR -> {
+                box(0f, 0f, 1f, 1f, 0f, 0.4f)
+                box(0f, -0.4f, 1f, 0.2f, 0.4f, 1f)
+                box(-0.45f, 0.1f, 0.1f, 0.8f, 0.4f, 0.7f); box(0.45f, 0.1f, 0.1f, 0.8f, 0.4f, 0.7f)
+                box(0f, 0.1f, 0.8f, 0.8f, 0.4f, 0.55f, cl(0xFFA7B6C4))
+            }
+            DecoType.COFFEE_TABLE, DecoType.DINING, DecoType.TABLE_EXT -> { box(0f, 0f, 1f, 1f, 0.92f, 1f); legs(0.92f) }
+            DecoType.CHAIR -> { box(0f, 0f, 1f, 1f, 0.5f, 0.58f); box(0f, -0.45f, 1f, 0.1f, 0.58f, 1f); legs(0.5f, 0.4f, 0.1f) }
+            DecoType.DESK -> { box(0f, 0f, 1f, 1f, 0.92f, 1f); box(-0.45f, 0f, 0.1f, 0.9f, 0f, 0.92f); box(0.45f, 0f, 0.1f, 0.9f, 0f, 0.92f) }
+            DecoType.BED1, DecoType.BED2 -> {
+                box(0f, 0f, 1f, 1f, 0f, 0.55f, cl(0xFF8D6E63))
+                box(0f, 0.04f, 0.96f, 0.9f, 0.55f, 0.8f, cl(0xFFF5F0E6))
+                box(0f, 0.15f, 0.96f, 0.7f, 0.8f, 0.84f)
+                box(0f, -0.48f, 1f, 0.04f, 0f, 1f, cl(0xFF6D4C41))
+                if (t == DecoType.BED2) {
+                    box(-0.23f, -0.38f, 0.4f, 0.16f, 0.8f, 0.95f, cl(0xFFFFFFFF)); box(0.23f, -0.38f, 0.4f, 0.16f, 0.8f, 0.95f, cl(0xFFFFFFFF))
+                } else {
+                    box(0f, -0.38f, 0.6f, 0.16f, 0.8f, 0.95f, cl(0xFFFFFFFF))
+                }
+            }
+            DecoType.WARDROBE, DecoType.SHELF, DecoType.TV_UNIT, DecoType.NIGHT, DecoType.FRIDGE, DecoType.HEDGE -> box(0f, 0f, 1f, 1f, 0f, 1f)
+            DecoType.COUNTER, DecoType.ISLAND -> { box(0f, 0f, 1f, 1f, 0f, 0.92f); box(0f, 0f, 1.02f, 1.02f, 0.92f, 1f, cl(0xFF455A64)) }
+            DecoType.STOVE -> {
+                box(0f, 0f, 1f, 1f, 0f, 0.95f)
+                for (a in listOf(-1f, 1f)) for (b in listOf(-1f, 1f)) cyl(a * 0.22f, b * 0.22f, 0.28f, 0.28f, 0.95f, 1f, cl(0xFF212121))
+            }
+            DecoType.BATH -> { box(0f, 0f, 1f, 1f, 0f, 1f); box(0f, 0f, 0.84f, 0.8f, 0.98f, 1.03f, cl(0xFF90CAF9)) }
+            DecoType.SHOWER -> {
+                box(0f, 0f, 1f, 1f, 0f, 0.06f)
+                box(0f, 0.48f, 1f, 0.02f, 0.06f, 1f, cl(0x668FD3F4)); box(0.48f, 0f, 0.02f, 1f, 0.06f, 1f, cl(0x668FD3F4))
+            }
+            DecoType.WC -> { box(0f, -0.35f, 0.9f, 0.3f, 0.4f, 1f); cyl(0f, 0.1f, 0.9f, 0.7f, 0f, 0.45f) }
+            DecoType.BASIN -> { cyl(0f, 0f, 0.3f, 0.3f, 0f, 0.6f); box(0f, 0f, 1f, 1f, 0.6f, 1f) }
+            DecoType.TREE -> {
+                cyl(0f, 0f, 0.12f, 0.12f, 0f, 0.45f, cl(0xFF6D4C41))
+                cyl(0f, 0f, 1f, 1f, 0.3f, 0.6f); cyl(0f, 0f, 0.8f, 0.8f, 0.55f, 0.8f); cyl(0f, 0f, 0.5f, 0.5f, 0.75f, 1f)
+            }
+            DecoType.PALM -> {
+                cyl(0f, 0f, 0.08f, 0.08f, 0f, 0.8f, cl(0xFF8D6E63))
+                cyl(0f, 0f, 1f, 1f, 0.78f, 0.86f); cyl(0f, 0f, 0.6f, 0.6f, 0.86f, 0.95f)
+            }
+            DecoType.BUSH -> { cyl(0f, 0f, 1f, 1f, 0f, 0.6f); cyl(0f, 0f, 0.7f, 0.7f, 0.55f, 1f) }
+            DecoType.FLOWERS -> {
+                box(0f, 0f, 1f, 1f, 0f, 0.4f, cl(0xFF6D4C41))
+                val cols = listOf(cl(0xFFE91E63), cl(0xFFFFEB3B), cl(0xFFF44336), cl(0xFFFF9800), cl(0xFFAB47BC))
+                val xs = listOf(-0.35f, 0f, 0.35f, -0.15f, 0.2f); val ys = listOf(-0.2f, 0.15f, -0.1f, 0.28f, -0.32f)
+                for (i in 0 until 5) cyl(xs[i], ys[i], 0.2f, 0.35f, 0.4f, 1f, cols[i])
+            }
+            DecoType.POT -> { cyl(0f, 0f, 1f, 1f, 0f, 0.7f, cl(0xFFB5532F)); cyl(0f, 0f, 0.8f, 0.8f, 0.7f, 1f) }
+            DecoType.CAR -> {
+                box(0f, 0f, 1f, 1f, 0.15f, 0.55f)
+                box(-0.05f, 0f, 0.55f, 0.9f, 0.55f, 0.92f, cl(0xFF37474F)); box(-0.05f, 0f, 0.55f, 0.9f, 0.92f, 1f)
+                for (a in listOf(-1f, 1f)) for (b in listOf(-1f, 1f)) box(a * 0.33f, b * 0.52f, 0.2f, 0.06f, 0f, 0.3f, cl(0xFF212121))
+            }
+            DecoType.PARASOL -> {
+                cyl(0f, 0f, 0.04f, 0.04f, 0f, 0.95f, cl(0xFF8D6E63))
+                cyl(0f, 0f, 1f, 1f, 0.8f, 0.86f); cyl(0f, 0f, 0.6f, 0.6f, 0.86f, 0.93f); cyl(0f, 0f, 0.2f, 0.2f, 0.93f, 1f)
+            }
+            DecoType.LOUNGER -> {
+                box(0f, 0f, 1f, 1f, 0f, 0.4f); box(0f, -0.3f, 1f, 0.35f, 0.4f, 0.9f)
+                box(0f, 0.1f, 0.9f, 0.5f, 0.4f, 0.5f, cl(0xFFFFFFFF))
+            }
+            DecoType.BBQ -> { box(0f, 0f, 1f, 1f, 0f, 0.6f, cl(0xFF424242)); cyl(0f, 0f, 0.9f, 0.9f, 0.6f, 1f, cl(0xFF212121)) }
+            DecoType.LAMP -> {
+                cyl(0f, 0f, 1f, 1f, 0f, 0.05f, cl(0xFF424242)); cyl(0f, 0f, 0.08f, 0.08f, 0.05f, 0.85f, cl(0xFF424242))
+                cyl(0f, 0f, 1f, 1f, 0.85f, 1f, cl(0xFFFFF59D))
+            }
+        }
+        return l
+    }
+
+    private fun addDeco(f: MutableList<Face>, dc: Deco) {
+        val rad = Math.toRadians(dc.rot.toDouble())
+        val cr = cos(rad).toFloat(); val sr = sin(rad).toFloat()
+        val main = if (dc.tint != -1) dc.tint else decoMain(dc.type)
+        fun wx(u: Float, v: Float) = dc.x + u * cr - v * sr
+        fun wy(u: Float, v: Float) = dc.y + u * sr + v * cr
+        for (pt in parts(dc.type)) {
+            val col = if (pt.col == 0) main else pt.col
+            val z0 = pt.z0 * dc.h; val z1 = pt.z1 * dc.h
+            val hu = pt.sx * dc.w / 2; val hv = pt.sy * dc.d / 2
+            val cu = pt.cx * dc.w; val cv = pt.cy * dc.d
+            val n = if (pt.cyl) 12 else 4
+            val us = FloatArray(n); val vs = FloatArray(n)
+            for (i in 0 until n) {
+                if (pt.cyl) {
+                    val a = 2 * PI * i / n
+                    us[i] = cu + hu * cos(a).toFloat(); vs[i] = cv + hv * sin(a).toFloat()
+                } else {
+                    us[i] = cu + hu * (if (i == 0 || i == 3) -1f else 1f)
+                    vs[i] = cv + hv * (if (i < 2) -1f else 1f)
+                }
+            }
+            for (i in 0 until n) {
+                val j = (i + 1) % n
+                f += Face(listOf(
+                    W(wx(us[i], vs[i]), wy(us[i], vs[i]), z0), W(wx(us[j], vs[j]), wy(us[j], vs[j]), z0),
+                    W(wx(us[j], vs[j]), wy(us[j], vs[j]), z1), W(wx(us[i], vs[i]), wy(us[i], vs[i]), z1)), color = col)
+            }
+            for (i in 1 until n - 1) {
+                f += Face(listOf(
+                    W(wx(us[0], vs[0]), wy(us[0], vs[0]), z1), W(wx(us[i], vs[i]), wy(us[i], vs[i]), z1),
+                    W(wx(us[i + 1], vs[i + 1]), wy(us[i + 1], vs[i + 1]), z1)), color = col)
+            }
+        }
+    }
+
     private fun triSign(p: Pair<Float, Float>, a: Pair<Float, Float>, b: Pair<Float, Float>) =
         (p.first - b.first) * (a.second - b.second) - (a.first - b.first) * (p.second - b.second)
 
@@ -263,7 +413,7 @@ object Render {
     }
 
     private fun addSlab(f: MutableList<Face>, sl: Slab) =
-        extrude(f, sl.pts, sl.z, sl.z + sl.t, sl.mat, sl.tint, if (sl.z <= 0.3f) 800f else 0f)
+        extrude(f, sl.pts, sl.z, sl.z + sl.t, sl.mat, sl.tint, if (sl.z <= 0.3f) (if (sl.t < 0.1f) 790f else 800f) else 0f)
 
     private fun buildFaces(p: Project, b: FloatArray): List<Face> {
         val f = ArrayList<Face>()
@@ -289,6 +439,37 @@ object Render {
             var cur = 0f
             for (o in p.openings.filter { it.wallId == wl.id }.sortedBy { it.t }) {
                 val a = o.t * l - o.w / 2; val e = o.t * l + o.w / 2; val top = o.sill + o.h
+                if (o.shape != OShape.RECT) {
+                    if (a > cur + 1e-3f) wbox(cur, a, 0f, wl.h, wl.t, wl.mat, wl.tint)
+                    val rr = o.w / 2; val mid = (a + e) / 2
+                    val hTot = if (o.shape == OShape.ARCH) max(o.h, rr + 0.1f) else o.w
+                    val cz = if (o.shape == OShape.ARCH) o.sill + hTot - rr else o.sill + rr
+                    val n = 14
+                    for (i in 0 until n) {
+                        val s0 = a + o.w * i / n; val s1 = a + o.w * (i + 1) / n
+                        val dxm = ((s0 + s1) / 2 - mid).coerceIn(-rr, rr)
+                        val hh = sqrt(max(rr * rr - dxm * dxm, 0f))
+                        val zl = if (o.shape == OShape.ARCH) o.sill else cz - hh
+                        val zh = min(cz + hh, wl.h)
+                        if (zl > 0.01f) wbox(s0, s1, 0f, zl, wl.t, wl.mat, wl.tint)
+                        if (zh < wl.h - 0.01f) wbox(s0, s1, zh, wl.h, wl.t, wl.mat, wl.tint)
+                    }
+                    val prof = ArrayList<Pair<Float, Float>>()
+                    if (o.shape == OShape.ARCH) {
+                        prof.add(a to o.sill); prof.add(e to o.sill)
+                        for (k in 0..16) { val th = PI * k / 16; prof.add((mid + rr * cos(th).toFloat()) to (cz + rr * sin(th).toFloat())) }
+                    } else {
+                        for (k in 0 until 24) { val th = 2 * PI * k / 24; prof.add((mid + rr * cos(th).toFloat()) to (cz + rr * sin(th).toFloat())) }
+                    }
+                    for (k in 1 until prof.size - 1) {
+                        val p0 = prof[0]; val p1 = prof[k]; val p2 = prof[k + 1]
+                        val pts3 = listOf(W(px(p0.first), py(p0.first), p0.second), W(px(p1.first), py(p1.first), p1.second), W(px(p2.first), py(p2.first), p2.second))
+                        if (o.type == OType.WINDOW) f += Face(pts3, 0x887FB8E6.toInt(), -0.1f)
+                        else f += Face(pts3, bias = -0.1f, mat = o.mat, uv = floatArrayOf(p0.first - a, p0.second, p1.first - a, p1.second, p2.first - a, p2.second), tint = o.tint)
+                    }
+                    cur = max(cur, e)
+                    continue
+                }
                 if (a > cur + 1e-3f) wbox(cur, a, 0f, wl.h, wl.t, wl.mat, wl.tint)
                 if (o.sill > 0.01f) wbox(a, e, 0f, o.sill, wl.t, wl.mat, wl.tint)
                 if (top < wl.h - 0.01f) wbox(a, e, top, wl.h, wl.t, wl.mat, wl.tint)
@@ -307,8 +488,24 @@ object Render {
                 cur = max(cur, e)
             }
             if (l > cur + 1e-3f) wbox(cur, l, 0f, wl.h, wl.t, wl.mat, wl.tint)
-            if (wl.chainH > 0.01f) wbox(0f, l, wl.h - wl.chainH, wl.h, wl.t + wl.chainExtra, wl.chainMat, -1, -0.02f)
-            if (wl.chainBotH > 0.01f) wbox(0f, l, 0f, wl.chainBotH, wl.t + wl.chainExtra, wl.chainMat, -1, -0.02f)
+            fun hbeam(zTop: Float, dia: Float) {
+                val rb = dia / 2; val zc = zTop - rb; val nb = 8
+                fun bp(s: Float, k: Int): FloatArray {
+                    val an = 2 * PI * k / nb
+                    val off = rb * cos(an).toFloat()
+                    return W(px(s) - dy * off, py(s) + dx * off, zc + rb * sin(an).toFloat())
+                }
+                for (k in 0 until nb) {
+                    f += Face(listOf(bp(0f, k), bp(l, k), bp(l, k + 1), bp(0f, k + 1)), bias = -0.02f, mat = wl.chainMat,
+                        uv = floatArrayOf(0f, k * rb, l, k * rb, l, (k + 1) * rb, 0f, (k + 1) * rb), tint = -1)
+                }
+                for (k in 1 until nb - 1) {
+                    f += Face(listOf(bp(0f, 0), bp(0f, k), bp(0f, k + 1)), bias = -0.02f, mat = wl.chainMat, uv = floatArrayOf(0f, 0f, rb, 0f, 0f, rb), tint = -1)
+                    f += Face(listOf(bp(l, 0), bp(l, k), bp(l, k + 1)), bias = -0.02f, mat = wl.chainMat, uv = floatArrayOf(0f, 0f, rb, 0f, 0f, rb), tint = -1)
+                }
+            }
+            if (wl.chainH > 0.01f) { if (wl.chainRound) hbeam(wl.h, wl.chainH) else wbox(0f, l, wl.h - wl.chainH, wl.h, wl.t + wl.chainExtra, wl.chainMat, -1, -0.02f) }
+            if (wl.chainBotH > 0.01f) { if (wl.chainRound) hbeam(wl.chainBotH, wl.chainBotH) else wbox(0f, l, 0f, wl.chainBotH, wl.t + wl.chainExtra, wl.chainMat, -1, -0.02f) }
         }
         for (col in p.columns) {
             val hx = col.size / 2; val hy = col.depth / 2
@@ -325,6 +522,7 @@ object Render {
             }
         }
         for (sl in p.slabs) if (sl.pts.size >= 3) addSlab(f, sl)
+        for (dc in p.decos) addDeco(f, dc)
         roofFaces(f, p, b, p.walls.maxOfOrNull { it.h } ?: 2.5f)
         return f
     }
