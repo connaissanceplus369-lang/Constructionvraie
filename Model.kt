@@ -12,7 +12,7 @@ enum class OType { DOOR, WINDOW }
 enum class OShape(val label: String) { RECT("Rectangulaire"), ARCH("Cintrée (voûtée)"), ROUND("Ronde") }
 enum class Tool(val label: String) {
     SELECT("Sélection"), MOVE("Déplacer"), PAN("Vue"), WALL("Mur"), SLAB("Dalle"), SURFACE("Gazon/Tapis"),
-    COLUMN("Poteau"), DOOR("Porte"), WINDOW("Fenêtre"), DECO("Déco"), ERASE("Gomme")
+    COLUMN("Poteau"), DOOR("Porte"), WINDOW("Fenêtre"), STAIR("Escalier"), ENTRY("Marches"), DECO("Déco"), ERASE("Gomme")
 }
 enum class Forme(val label: String) {
     LINE("Ligne libre"), RECT("Rectangle"), SQUARE("Carré"), TRIANGLE("Triangle"), RHOMBUS("Losange"),
@@ -123,7 +123,8 @@ data class Wall(
 
 data class Opening(
     val id: Long, val wallId: Long, val t: Float, val type: OType,
-    val w: Float, val sill: Float, val h: Float, val mat: Mat, val tint: Int = -1, val shape: OShape = OShape.RECT
+    val w: Float, val sill: Float, val h: Float, val mat: Mat, val tint: Int = -1, val shape: OShape = OShape.RECT,
+    val flipSide: Boolean = false, val flipHinge: Boolean = false
 )
 
 data class Poteau(val id: Long, val x: Float, val y: Float, val size: Float = 0.3f, val depth: Float = 0.3f, val round: Boolean = false, val h: Float = 2.5f, val mat: Mat = Mat.BETON, val tint: Int = -1)
@@ -142,6 +143,7 @@ sealed class Sel {
     data class C(val id: Long) : Sel()
     data class S(val id: Long) : Sel()
     data class D(val id: Long) : Sel()
+    data class T(val id: Long) : Sel()
 }
 
 val FACADES = listOf("Sud" to 0f, "Ouest" to (PI / 2).toFloat(), "Nord" to PI.toFloat(), "Est" to (3 * PI / 2).toFloat())
@@ -184,7 +186,7 @@ fun polyArea(pts: List<Pair<Float, Float>>): Float {
     return abs(a) / 2
 }
 
-private class Snap(val walls: List<Wall>, val openings: List<Opening>, val columns: List<Poteau>, val slabs: List<Slab>, val decos: List<Deco>)
+private class Snap(val walls: List<Wall>, val openings: List<Opening>, val columns: List<Poteau>, val slabs: List<Slab>, val decos: List<Deco>, val stairs: List<Stair>)
 
 class Project {
     val walls = mutableStateListOf<Wall>()
@@ -192,6 +194,9 @@ class Project {
     val columns = mutableStateListOf<Poteau>()
     val slabs = mutableStateListOf<Slab>()
     val decos = mutableStateListOf<Deco>()
+    val stairs = mutableStateListOf<Stair>()
+    var tplStair by mutableStateOf(stairDefaults(StairKind.STRAIGHT))
+    var tplEntry by mutableStateOf(stairDefaults(StairKind.ENTRY))
     var tplSurf by mutableStateOf(Slab(0, emptyList(), z = 0f, t = 0.04f, mat = Mat.GAZON, name = "Gazon"))
     var tplDeco by mutableStateOf(DecoType.SOFA)
     var roof by mutableStateOf(Roof())
@@ -211,7 +216,7 @@ class Project {
     }
 
     fun selectAll() {
-        multi = walls.map { Sel.W(it.id) } + columns.map { Sel.C(it.id) } + slabs.map { Sel.S(it.id) } + decos.map { Sel.D(it.id) }
+        multi = walls.map { Sel.W(it.id) } + columns.map { Sel.C(it.id) } + slabs.map { Sel.S(it.id) } + decos.map { Sel.D(it.id) } + stairs.map { Sel.T(it.id) }
     }
     var tplWall by mutableStateOf(Wall(0, 0f, 0f, 0f, 0f))
     var tplCol by mutableStateOf(Poteau(0, 0f, 0f))
@@ -222,7 +227,7 @@ class Project {
     private var nextId = 1L
 
     private fun snapshot() {
-        history.addLast(Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList(), decos.toList()))
+        history.addLast(Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList(), decos.toList(), stairs.toList()))
         if (history.size > 50) history.removeFirst()
     }
 
@@ -233,6 +238,7 @@ class Project {
         columns.clear(); columns.addAll(s.columns)
         slabs.clear(); slabs.addAll(s.slabs)
         decos.clear(); decos.addAll(s.decos)
+        stairs.clear(); stairs.addAll(s.stairs)
         sel = null
     }
 
@@ -262,6 +268,85 @@ class Project {
         snapshot(); val nid = nextId++
         decos.add(d.copy(id = nid, x = d.x + 0.5f, y = d.y + 0.5f)); sel = Sel.D(nid)
     }
+    fun updateStair(st: Stair) { val i = stairs.indexOfFirst { it.id == st.id }; if (i >= 0) stairs[i] = st }
+
+    /** Pose un escalier ; les marches d'entrée se calent toutes seules contre le mur touché (devant la porte la plus proche). */
+    fun addStair(x: Float, y: Float, entry: Boolean) {
+        val tpl = if (entry) tplEntry else tplStair
+        val geo = stairGeo(tpl)
+        var cx = (x * 10).roundToInt() / 10f; var cy = (y * 10).roundToInt() / 10f; var rot = tpl.rot
+        val near = if (tpl.kind.entry) nearestWall(x, y, 1.6f) else null
+        if (near != null) {
+            val wl = near.first
+            val l = wl.len.coerceAtLeast(1e-3f)
+            val dx = (wl.bx - wl.ax) / l; val dy = (wl.by - wl.ay) / l
+            var pos = near.second * l
+            var bestD = 1.0f
+            for (o in openings) {
+                if (o.wallId != wl.id || o.type != OType.DOOR) continue
+                val dd = abs(o.t * l - pos)
+                if (dd < bestD) { bestD = dd; pos = o.t * l }
+            }
+            val qx = wl.ax + dx * pos; val qy = wl.ay + dy * pos
+            val side = if ((x - qx) * -dy + (y - qy) * dx >= 0f) 1f else -1f
+            val ox = -dy * side; val oy = dx * side
+            rot = Math.toDegrees(atan2((-ox).toDouble(), oy.toDouble())).toFloat()
+            val dist = wl.t / 2 + geo.hv
+            cx = qx + ox * dist; cy = qy + oy * dist
+        }
+        snapshot()
+        val id = nextId++
+        stairs.add(tpl.copy(id = id, x = cx, y = cy, rot = rot)); sel = Sel.T(id)
+    }
+
+    /** Un point libre, à droite de ce qui existe déjà, pour ajouter un plan sans le superposer. */
+    fun freeOrigin(): Pair<Float, Float> {
+        if (walls.isEmpty() && columns.isEmpty() && slabs.isEmpty() && decos.isEmpty() && stairs.isEmpty()) return 1f to 1f
+        val b = bounds()
+        return (b[2] + 3f) to b[1]
+    }
+
+    /** Ajoute au projet un plan reconnu sur une image. Une seule action « Retour » l'annule en entier. Retourne un résumé. */
+    fun addBuilt(b: BuiltPlan): String {
+        snapshot()
+        val ids = ArrayList<Long>(); val lens = ArrayList<Float>()
+        for (w in b.walls) {
+            val cat = if (w.t <= 0.12f) WallCat.CLOISON else WallCat.PORTEUR
+            val id = nextId++; ids.add(id)
+            lens.add(hypot(w.bx - w.ax, w.by - w.ay))
+            walls.add(Wall(id, w.ax, w.ay, w.bx, w.by, h = cat.h, t = w.t, mat = cat.mat, chainH = cat.chainH, cat = cat))
+        }
+        var nd = 0; var nw = 0
+        for (o in b.openings) {
+            val wid = ids.getOrNull(o.wall) ?: continue
+            val l = lens[o.wall]
+            if (l < o.w + 0.1f) continue
+            val half = o.w / 2 / l
+            val id = nextId++
+            val t = o.t.coerceIn(half, 1 - half)
+            if (o.window) {
+                val big = o.w >= 2.0f
+                openings.add(Opening(id, wid, t, OType.WINDOW, o.w, if (big) 0f else 0.9f, if (big) 2.15f else 1.2f, Mat.PVC)); nw++
+            } else {
+                openings.add(Opening(id, wid, t, OType.DOOR, o.w, 0f, if (o.w > 1.5f) 2.15f else 2.05f, Mat.BOIS)); nd++
+            }
+        }
+        for (c in b.columns) columns.add(Poteau(nextId++, c.x, c.y, c.size, c.depth, c.round, 2.8f, Mat.BETON))
+        var nf = 0
+        for (d in b.decos) {
+            val t = try { DecoType.valueOf(d.type) } catch (e: Exception) { continue }
+            decos.add(Deco(nextId++, t, d.x, d.y, d.w, d.d, t.h, d.rot)); nf++
+        }
+        multi = emptyList()
+        val parts = ArrayList<String>()
+        parts.add("${b.walls.size} mur(s)")
+        if (nd > 0) parts.add("$nd porte(s)")
+        if (nw > 0) parts.add("$nw fenêtre(s)")
+        if (b.columns.isNotEmpty()) parts.add("${b.columns.size} poteau(x)")
+        if (nf > 0) parts.add("$nf meuble(s)")
+        return "Plan ajouté : " + parts.joinToString(", ")
+    }
+
     fun updateSlab(s: Slab) { val i = slabs.indexOfFirst { it.id == s.id }; if (i >= 0) slabs[i] = s }
 
     fun deleteSel() {
@@ -275,6 +360,7 @@ class Project {
                 is Sel.C -> { columns.removeAll { it.id == s.id } }
                 is Sel.S -> { slabs.removeAll { it.id == s.id } }
                 is Sel.D -> { decos.removeAll { it.id == s.id } }
+                is Sel.T -> { stairs.removeAll { it.id == s.id } }
             }
         }
         multi = emptyList()
@@ -818,6 +904,7 @@ class Project {
             o.put("id", op.id); o.put("wallId", op.wallId); o.put("t", op.t.toDouble()); o.put("type", op.type.name)
             o.put("w", op.w.toDouble()); o.put("sill", op.sill.toDouble()); o.put("h", op.h.toDouble())
             o.put("mat", op.mat.name); o.put("tint", op.tint); o.put("shape", op.shape.name)
+            o.put("flipSide", op.flipSide); o.put("flipHinge", op.flipHinge)
             oa.put(o)
         }
         root.put("openings", oa)
@@ -848,6 +935,16 @@ class Project {
             da.put(o)
         }
         root.put("decos", da)
+        val ta = JSONArray()
+        for (st in stairs) {
+            val o = JSONObject()
+            o.put("id", st.id); o.put("kind", st.kind.name); o.put("x", st.x.toDouble()); o.put("y", st.y.toDouble()); o.put("rot", st.rot.toDouble())
+            o.put("w", st.w.toDouble()); o.put("steps", st.steps); o.put("tread", st.tread.toDouble()); o.put("rise", st.rise.toDouble())
+            o.put("landing", st.landing.toDouble()); o.put("mirror", st.mirror); o.put("rail", st.rail)
+            o.put("mat", st.mat.name); o.put("tint", st.tint)
+            ta.put(o)
+        }
+        root.put("stairs", ta)
         val r = JSONObject()
         r.put("enabled", roof.enabled); r.put("type", roof.type.name); r.put("ridgeX", roof.ridgeX)
         r.put("pitch", roof.pitch.toDouble()); r.put("overhang", roof.overhang.toDouble()); r.put("thick", roof.thick.toDouble())
@@ -858,7 +955,7 @@ class Project {
 
     fun fromJson(txt: String) {
         val root = JSONObject(txt)
-        walls.clear(); openings.clear(); columns.clear(); slabs.clear(); decos.clear(); history.clear(); multi = emptyList()
+        walls.clear(); openings.clear(); columns.clear(); slabs.clear(); decos.clear(); stairs.clear(); history.clear(); multi = emptyList()
         var maxId = 0L
         root.optJSONArray("walls")?.let { a ->
             for (i in 0 until a.length()) {
@@ -878,7 +975,8 @@ class Project {
                 openings.add(Opening(
                     id = o.getLong("id"), wallId = o.getLong("wallId"), t = o.fl("t", 0.5f), type = o.enm("type", OType.DOOR),
                     w = o.fl("w", 0.9f), sill = o.fl("sill", 0f), h = o.fl("h", 2.05f), mat = o.enm("mat", Mat.BOIS), tint = o.tn("tint"),
-                    shape = o.enm("shape", OShape.RECT)))
+                    shape = o.enm("shape", OShape.RECT),
+                    flipSide = o.optBoolean("flipSide", false), flipHinge = o.optBoolean("flipHinge", false)))
                 maxId = max(maxId, o.getLong("id"))
             }
         }
@@ -911,6 +1009,19 @@ class Project {
                 decos.add(Deco(
                     id = o.getLong("id"), type = t, x = o.fl("x", 0f), y = o.fl("y", 0f),
                     w = o.fl("w", t.w), d = o.fl("d", t.d), h = o.fl("h", t.h), rot = o.fl("rot", 0f), tint = o.tn("tint")))
+                maxId = max(maxId, o.getLong("id"))
+            }
+        }
+        root.optJSONArray("stairs")?.let { a ->
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                val k = o.enm("kind", StairKind.STRAIGHT)
+                val df = stairDefaults(k)
+                stairs.add(Stair(
+                    id = o.getLong("id"), kind = k, x = o.fl("x", 0f), y = o.fl("y", 0f), rot = o.fl("rot", 0f),
+                    w = o.fl("w", df.w), steps = o.optInt("steps", df.steps).coerceIn(1, 60), tread = o.fl("tread", df.tread), rise = o.fl("rise", df.rise),
+                    landing = o.fl("landing", df.landing), mirror = o.optBoolean("mirror", false), rail = o.optBoolean("rail", df.rail),
+                    mat = o.enm("mat", Mat.BETON), tint = o.tn("tint")))
                 maxId = max(maxId, o.getLong("id"))
             }
         }
@@ -960,6 +1071,14 @@ class Project {
             val v = dx * sin(r).toFloat() + dy * cos(r).toFloat()
             abs(u) <= d.w / 2 + 0.05f && abs(v) <= d.d / 2 + 0.05f
         }?.let { return Sel.D(it.id) }
+        stairs.lastOrNull { st ->
+            val g = stairGeo(st)
+            val r = -Math.toRadians(st.rot.toDouble())
+            val dx = x - st.x; val dy = y - st.y
+            val u = dx * cos(r).toFloat() - dy * sin(r).toFloat()
+            val v = dx * sin(r).toFloat() + dy * cos(r).toFloat()
+            abs(u) <= g.hu + 0.05f && abs(v) <= g.hv + 0.05f
+        }?.let { return Sel.T(it.id) }
         nearestWall(x, y, 0.35f)?.let { return Sel.W(it.first.id) }
         slabs.lastOrNull { inside(it.pts, x, y) }?.let { return Sel.S(it.id) }
         return null
@@ -978,11 +1097,12 @@ class Project {
     private var mvOp: Opening? = null
     private var mvSlab: Slab? = null
     private var mvDeco: Deco? = null
+    private var mvStair: Stair? = null
 
     fun moveBegin(x: Float, y: Float): Boolean {
         val s = pick(x, y) ?: return false
         snapshot(); sel = s; mvStart = x to y
-        mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvLinked = emptyList(); mvMode = 0
+        mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvStair = null; mvLinked = emptyList(); mvMode = 0
         when (s) {
             is Sel.W -> {
                 val w = walls.first { it.id == s.id }; mvWall = w
@@ -1007,6 +1127,7 @@ class Project {
             is Sel.O -> mvOp = openings.first { it.id == s.id }
             is Sel.S -> mvSlab = slabs.first { it.id == s.id }
             is Sel.D -> mvDeco = decos.first { it.id == s.id }
+            is Sel.T -> mvStair = stairs.first { it.id == s.id }
         }
         return true
     }
@@ -1030,6 +1151,7 @@ class Project {
         }
         mvCol?.let { updateColumn(it.copy(x = it.x + dx, y = it.y + dy)) }
         mvDeco?.let { updateDeco(it.copy(x = it.x + dx, y = it.y + dy)) }
+        mvStair?.let { updateStair(it.copy(x = it.x + dx, y = it.y + dy)) }
         mvSlab?.let { s -> updateSlab(s.copy(pts = s.pts.map { (it.first + dx) to (it.second + dy) })) }
         mvOp?.let { o ->
             val wl = walls.firstOrNull { it.id == o.wallId } ?: return
@@ -1048,6 +1170,13 @@ class Project {
         for (c in columns) { xs.add(c.x); ys.add(c.y) }
         for (s in slabs) for (p in s.pts) { xs.add(p.first); ys.add(p.second) }
         for (d in decos) { xs.add(d.x - d.w / 2); xs.add(d.x + d.w / 2); ys.add(d.y - d.d / 2); ys.add(d.y + d.d / 2) }
+        for (st in stairs) {
+            val g = stairGeo(st); val r = Math.toRadians(st.rot.toDouble()); val cr = cos(r).toFloat(); val sr = sin(r).toFloat()
+            for (a in listOf(-1f, 1f)) for (b in listOf(-1f, 1f)) {
+                val u = a * g.hu; val v = b * g.hv
+                xs.add(st.x + u * cr - v * sr); ys.add(st.y + u * sr + v * cr)
+            }
+        }
         if (xs.isEmpty()) return floatArrayOf(0f, 0f, 10f, 8f)
         return floatArrayOf(xs.min(), ys.min(), xs.max(), ys.max())
     }

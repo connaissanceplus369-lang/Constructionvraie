@@ -77,15 +77,107 @@ object Render {
             val hn = wl.t / 2 + 0.01f
             val gap = floatArrayOf(x1 - dy * hn, y1 + dx * hn, x2 - dy * hn, y2 + dx * hn, x2 + dy * hn, y2 - dx * hn, x1 + dy * hn, y1 - dx * hn)
             c.drawPath(quad(gap), white)
+            // repère local de l'ouverture : s le long du mur (0..largeur), t en travers (+ = côté gauche du mur)
+            fun lp(s: Float, t: Float) = floatArrayOf(x1 + dx * s - dy * t, y1 + dy * s + dx * t)
+            fun box(s0: Float, s1: Float, t0: Float, t1: Float): FloatArray {
+                val a = lp(s0, t0); val b = lp(s1, t0); val cc = lp(s1, t1); val d = lp(s0, t1)
+                return floatArrayOf(a[0], a[1], b[0], b[1], cc[0], cc[1], d[0], d[1])
+            }
+            val fw = 0.05f
+            val jambFill = paint(0xFFB0BEC5.toInt())
             if (o.type == OType.DOOR) {
-                val hx = sx(x1); val hy = sy(y1); val r = o.w * s
-                c.drawLine(hx, hy, sx(x1 - dy * o.w), sy(y1 + dx * o.w), darkP)
-                c.drawArc(RectF(hx - r, hy - r, hx + r, hy + r), Math.toDegrees(atan2(dy, dx).toDouble()).toFloat(), 90f, false, line)
+                // dormant : deux montants
+                for (s0 in listOf(0f, o.w - fw)) { c.drawPath(quad(box(s0, s0 + fw, -hn, hn)), jambFill); c.drawPath(quad(box(s0, s0 + fw, -hn, hn)), darkP) }
+                val side = if (o.flipSide) -1f else 1f
+                val pivotS = if (o.flipHinge) o.w - fw else fw
+                val len = (o.w - 2 * fw).coerceAtLeast(0.2f)
+                // vantail ouvert à 90°
+                val leaf = box(pivotS - 0.02f, pivotS + 0.02f, 0f, side * len)
+                c.drawPath(quad(leaf), paint(0xFFE0C9A0.toInt())); c.drawPath(quad(leaf), darkP)
+                // arc de débattement : du vantail fermé vers le vantail ouvert
+                val pv = lp(pivotS, 0f)
+                val closed = floatArrayOf(if (o.flipHinge) -dx else dx, if (o.flipHinge) -dy else dy)
+                val open = floatArrayOf(-dy * side, dx * side)
+                val sweep = if (closed[0] * open[1] - closed[1] * open[0] > 0f) 90f else -90f
+                val r = len * s
+                c.drawArc(RectF(sx(pv[0]) - r, sy(pv[1]) - r, sx(pv[0]) + r, sy(pv[1]) + r),
+                    Math.toDegrees(atan2(closed[1].toDouble(), closed[0].toDouble())).toFloat(), sweep, false, line)
             } else {
-                c.drawLine(sx(x1), sy(y1), sx(x2), sy(y2), line)
-                c.drawPath(quad(gap), darkP)
+                // fenêtre : cadre, deux traits de vitrage, ouvrants
+                c.drawPath(quad(box(0f, o.w, -hn, hn)), darkP)
+                for (s0 in listOf(0f, o.w - fw)) { c.drawPath(quad(box(s0, s0 + fw, -hn, hn)), jambFill); c.drawPath(quad(box(s0, s0 + fw, -hn, hn)), darkP) }
+                for (tt in listOf(-hn / 3, hn / 3)) {
+                    val a = lp(fw, tt); val b = lp(o.w - fw, tt)
+                    c.drawLine(sx(a[0]), sy(a[1]), sx(b[0]), sy(b[1]), line)
+                }
+                val iw = o.w - 2 * fw
+                val nS = when { iw < 0.7f -> 1; iw < 1.9f -> 2; iw < 3.0f -> 3; else -> 4 }
+                for (k in 1 until nS) {
+                    val a = lp(fw + iw * k / nS, -hn / 2); val b = lp(fw + iw * k / nS, hn / 2)
+                    c.drawLine(sx(a[0]), sy(a[1]), sx(b[0]), sy(b[1]), darkP)
+                }
             }
             if (Sel.O(o.id) in sels) c.drawPath(quad(gap), hi)
+        }
+        for (st in p.stairs) {
+            val g = stairGeo(st)
+            val rr = Math.toRadians(st.rot.toDouble()); val cr = cos(rr).toFloat(); val sr = sin(rr).toFloat()
+            fun wx(uu: Float, vv: Float) = st.x + uu * cr - vv * sr
+            fun wy(uu: Float, vv: Float) = st.y + uu * sr + vv * cr
+            val topZ = g.treads.maxOf { it.z }.coerceAtLeast(0.01f)
+            val outline = paint(0xFF455A64.toInt(), Paint.Style.STROKE, 1.6f * u)
+            for (t in g.treads) {
+                val path = Path()
+                var k = 0
+                while (k < t.pts.size) {
+                    val qx = sx(wx(t.pts[k], t.pts[k + 1])); val qy = sy(wy(t.pts[k], t.pts[k + 1]))
+                    if (k == 0) path.moveTo(qx, qy) else path.lineTo(qx, qy)
+                    k += 2
+                }
+                path.close()
+                val sh = 214 + (40 * t.z / topZ).toInt()
+                c.drawPath(path, paint(Color.rgb(sh - 6, sh - 3, sh)))
+                c.drawPath(path, outline)
+                if (Sel.T(st.id) in sels) c.drawPath(path, hi)
+            }
+            if (st.rail && !st.kind.entry) {
+                val rp = paint(0xFF78909C.toInt(), Paint.Style.STROKE, 3.2f * u)
+                for (rl in g.rails) {
+                    val path = Path(); var k = 0
+                    while (k + 2 < rl.size) {
+                        val qx = sx(wx(rl[k], rl[k + 1])); val qy = sy(wy(rl[k], rl[k + 1]))
+                        if (k == 0) path.moveTo(qx, qy) else path.lineTo(qx, qy)
+                        k += 3
+                    }
+                    c.drawPath(path, rp)
+                }
+            }
+            val wk = g.walk
+            if (wk.size >= 4) {
+                val ap2 = paint(0xFF263238.toInt(), Paint.Style.STROKE, 2.2f * u)
+                val path = Path(); var k = 0
+                while (k + 1 < wk.size) {
+                    val qx = sx(wx(wk[k], wk[k + 1])); val qy = sy(wy(wk[k], wk[k + 1]))
+                    if (k == 0) path.moveTo(qx, qy) else path.lineTo(qx, qy)
+                    k += 2
+                }
+                c.drawPath(path, ap2)
+                val n2 = wk.size
+                val x0 = sx(wx(wk[n2 - 4], wk[n2 - 3])); val y0 = sy(wy(wk[n2 - 4], wk[n2 - 3]))
+                val x1 = sx(wx(wk[n2 - 2], wk[n2 - 1])); val y1 = sy(wy(wk[n2 - 2], wk[n2 - 1]))
+                val ang = atan2(y1 - y0, x1 - x0); val hl = 13f * u
+                val head = Path()
+                head.moveTo(x1, y1)
+                head.lineTo(x1 - hl * cos(ang - 0.45f), y1 - hl * sin(ang - 0.45f))
+                head.lineTo(x1 - hl * cos(ang + 0.45f), y1 - hl * sin(ang + 0.45f))
+                head.close()
+                c.drawPath(head, paint(0xFF263238.toInt()))
+                c.drawCircle(sx(wx(wk[0], wk[1])), sy(wy(wk[0], wk[1])), 4f * u, paint(0xFF263238.toInt()))
+                if (!st.kind.entry) {
+                    val lab = paint(0xFF263238.toInt()).apply { textSize = 15f * u; textAlign = Paint.Align.CENTER }
+                    c.drawText("Monte", sx(wx(wk[0], wk[1])), sy(wy(wk[0], wk[1])) + 22f * u, lab)
+                }
+            }
         }
         for (col in p.columns) {
             val hx = col.size / 2; val hy = col.depth / 2
@@ -144,7 +236,16 @@ object Render {
     // ------------------------------------------------------------------ 3D
     private class Face(
         val v: List<FloatArray>, val color: Int = 0, val bias: Float = 0f,
-        val mat: Mat? = null, val uv: FloatArray? = null, val tint: Int = -1
+        val mat: Mat? = null, val uv: FloatArray? = null, val tint: Int = -1,
+        /** points de référence (3D) pour la texture, la normale et le tri quand v a plus de 4 sommets */
+        val map: List<FloatArray>? = null,
+        /** trous découpés dans la face (remplissage pair-impair) */
+        val holes: List<List<FloatArray>> = emptyList(),
+        /** contours de l'ouverture (face avant / arrière) : la face est rognée sur le plus proche */
+        val clipA: List<FloatArray>? = null, val clipB: List<FloatArray>? = null,
+        /** indices des faces qui doivent être dessinées avant celle-ci */
+        val after: IntArray? = null,
+        val solid: Boolean = false, val noEdge: Boolean = false
     )
 
     private fun W(x: Float, y: Float, z: Float) = floatArrayOf(x, -y, z)
@@ -415,98 +516,357 @@ object Render {
     private fun addSlab(f: MutableList<Face>, sl: Slab) =
         extrude(f, sl.pts, sl.z, sl.z + sl.t, sl.mat, sl.tint, if (sl.z <= 0.3f) (if (sl.t < 0.1f) 790f else 800f) else 0f)
 
+    // ------------------------------------------------------------------ murs 3D : une face par morceau, ouvertures découpées
+    private class OpSpan(val o: Opening, val a: Float, val e: Float, val sill: Float, val top: Float)
+    private class PieceRef(val i: Int, val s0: Float, val s1: Float)
+    private class Seg(val s0: Float, val s1: Float, val sp: OpSpan?)
+
+    /** Porte ou ouverture qui descend jusqu'au sol (le mur est alors « entaillé » par le bas). */
+    private fun isFloor(sp: OpSpan) = sp.sill <= 0.01f && sp.o.shape != OShape.ROUND
+
+    /** Contour de l'ouverture dans le plan du mur (s le long du mur, z en hauteur), réduit de inset ; bottom relève le bas. */
+    private fun opWire(sp: OpSpan, inset: Float, bottom: Float): List<Pair<Float, Float>> {
+        val a = sp.a + inset; val e = sp.e - inset
+        val sill = sp.sill + bottom; val top = sp.top - inset
+        val mid = (sp.a + sp.e) / 2
+        return when (sp.o.shape) {
+            OShape.RECT -> listOf(a to sill, a to top, e to top, e to sill)
+            OShape.ARCH -> {
+                val rr = (sp.e - sp.a) / 2
+                val cz = max(sp.top - rr, sp.sill + 0.05f)
+                val r2 = max(rr - inset, 0.02f)
+                val pts = ArrayList<Pair<Float, Float>>()
+                pts.add(a to sill)
+                for (k in 0..16) { val th = PI - PI * k / 16; pts.add((mid + r2 * cos(th).toFloat()) to (cz + r2 * sin(th).toFloat())) }
+                pts.add(e to sill)
+                pts
+            }
+            OShape.ROUND -> {
+                val rr = (sp.top - sp.sill) / 2
+                val r2 = max(rr - inset, 0.02f)
+                val cz = sp.sill + rr
+                (0 until 24).map { k -> val th = 2 * PI * k / 24; (mid + r2 * cos(th).toFloat()) to (cz + r2 * sin(th).toFloat()) }
+            }
+        }
+    }
+
+    private fun addWall3d(f: MutableList<Face>, p: Project, wl: Wall) {
+        shadow(f, corners(p, wl), wl.h)
+        val w0 = f.size
+        val l = wl.len.coerceAtLeast(1e-4f)
+        val dx = (wl.bx - wl.ax) / l; val dy = (wl.by - wl.ay) / l
+        val nx = -dy; val ny = dx
+        val en = p.ends(wl)
+        val hw = wl.t / 2
+        val h = wl.h
+        fun px(s: Float) = wl.ax + dx * s
+        fun py(s: Float) = wl.ay + dy * s
+        /** Point du mur : s le long du mur, o = décalage en travers (m, positif = côté gauche), z = hauteur. */
+        fun q(s: Float, o: Float, z: Float) = W(px(s) + nx * o, py(s) + ny * o, z)
+        val sF0 = en[0]; val sF1 = l + en[2]; val sB0 = en[1]; val sB1 = l + en[3]
+
+        // ---- ouvertures retenues (dans le mur, sans se chevaucher)
+        val spans = ArrayList<OpSpan>()
+        val lo = max(sF0, sB0) + 0.01f; val hi = min(sF1, sB1) - 0.01f
+        var lastE = lo - 1f
+        for (o in p.openings.filter { it.wallId == wl.id }.sortedBy { it.t }) {
+            val a = max(o.t * l - o.w / 2, lo); val e = min(o.t * l + o.w / 2, hi)
+            val sill = max(o.sill, 0f)
+            val rr0 = (e - a) / 2
+            val top = when (o.shape) {
+                OShape.RECT -> min(o.sill + o.h, h - 0.01f)
+                OShape.ARCH -> min(sill + max(o.h, rr0 + 0.1f), h - 0.01f)
+                OShape.ROUND -> min(sill + 2 * min(rr0, o.w / 2), h - 0.01f)
+            }
+            if (e - a < 0.15f || top - sill < 0.1f || a < lastE + 0.02f) continue
+            spans.add(OpSpan(o, a, e, sill, top)); lastE = e
+        }
+
+        // ---- morceaux de mur (1,5 m au plus) ; chaque ouverture a son propre morceau
+        val sA = min(sF0, sB0); val sZ = max(sF1, sB1)
+        val segs = ArrayList<Seg>()
+        fun plain(s0: Float, s1: Float) {
+            if (s1 - s0 < 1e-3f) return
+            val n = max(1, ceil((s1 - s0) / 1.5f).toInt())
+            for (k in 0 until n) segs.add(Seg(s0 + (s1 - s0) * k / n, s0 + (s1 - s0) * (k + 1) / n, null))
+        }
+        var cur = sA
+        for (sp in spans) { plain(cur, sp.a); segs.add(Seg(sp.a, sp.e, sp)); cur = sp.e }
+        plain(cur, sZ)
+
+        // ---- faces avant et arrière : un seul polygone par morceau, l'ouverture y est découpée (pas de joint, pas de fissure)
+        val refs = ArrayList<PieceRef>()
+        for (side in 0..1) {
+            val o = if (side == 0) hw else -hw
+            val sS0 = if (side == 0) sF0 else sB0; val sS1 = if (side == 0) sF1 else sB1
+            for (sg in segs) {
+                val s0 = max(sg.s0, sS0); val s1 = min(sg.s1, sS1)
+                if (s1 - s0 < 1e-3f) continue
+                val map: List<FloatArray>; val uv: FloatArray
+                if (side == 0) { map = listOf(q(s0, o, 0f), q(s1, o, 0f), q(s1, o, h), q(s0, o, h)); uv = floatArrayOf(s0, 0f, s1, 0f, s1, h, s0, h) }
+                else { map = listOf(q(s1, o, 0f), q(s0, o, 0f), q(s0, o, h), q(s1, o, h)); uv = floatArrayOf(s1, 0f, s0, 0f, s0, h, s1, h) }
+                var outline = map
+                var holes: List<List<FloatArray>> = emptyList()
+                val sp = sg.sp
+                if (sp != null) {
+                    val wire = opWire(sp, 0f, 0f)
+                    if (isFloor(sp)) {
+                        val pts = ArrayList<FloatArray>()
+                        for (k in 1 until wire.size - 1) pts.add(q(wire[k].first, o, wire[k].second))
+                        pts.add(q(sp.e, o, h)); pts.add(q(sp.a, o, h))
+                        outline = pts
+                    } else {
+                        holes = listOf(wire.map { q(it.first, o, it.second) })
+                    }
+                }
+                refs.add(PieceRef(f.size, s0, s1))
+                f += Face(outline, mat = wl.mat, uv = uv, tint = wl.tint, map = map, holes = holes, noEdge = true)
+            }
+        }
+        // dessus et bouts du mur
+        f += Face(listOf(q(sF0, hw, h), q(sF1, hw, h), q(sB1, -hw, h), q(sB0, -hw, h)), mat = wl.mat,
+            uv = floatArrayOf(sF0, 0f, sF1, 0f, sB1, wl.t, sB0, wl.t), tint = wl.tint)
+        f += Face(listOf(q(sF1, hw, 0f), q(sB1, -hw, 0f), q(sB1, -hw, h), q(sF1, hw, h)), mat = wl.mat,
+            uv = floatArrayOf(0f, 0f, wl.t, 0f, wl.t, h, 0f, h), tint = wl.tint)
+        f += Face(listOf(q(sB0, -hw, 0f), q(sF0, hw, 0f), q(sF0, hw, h), q(sB0, -hw, h)), mat = wl.mat,
+            uv = floatArrayOf(wl.t, 0f, 0f, 0f, 0f, h, wl.t, h), tint = wl.tint)
+
+        // ---- chaînages (bandes en saillie), découpés comme le mur pour rester bien superposés
+        val body = IntArray(f.size - w0) { w0 + it }
+        fun chainBand(z0: Float, z1: Float) {
+            val th = hw + wl.chainExtra / 2
+            for (side in 0..1) {
+                val o = if (side == 0) th else -th
+                val sS0 = if (side == 0) sF0 else sB0; val sS1 = if (side == 0) sF1 else sB1
+                for (sg in segs) {
+                    val s0 = max(sg.s0, sS0); val s1 = min(sg.s1, sS1)
+                    if (s1 - s0 < 1e-3f) continue
+                    if (side == 0) f += Face(listOf(q(s0, o, z0), q(s1, o, z0), q(s1, o, z1), q(s0, o, z1)), bias = -0.02f, after = body, mat = wl.chainMat,
+                        uv = floatArrayOf(s0, z0, s1, z0, s1, z1, s0, z1), noEdge = true)
+                    else f += Face(listOf(q(s1, o, z0), q(s0, o, z0), q(s0, o, z1), q(s1, o, z1)), bias = -0.02f, after = body, mat = wl.chainMat,
+                        uv = floatArrayOf(s1, z0, s0, z0, s0, z1, s1, z1), noEdge = true)
+                }
+            }
+            f += Face(listOf(q(sF0, th, z1), q(sF1, th, z1), q(sB1, -th, z1), q(sB0, -th, z1)), bias = -0.02f, after = body, mat = wl.chainMat,
+                uv = floatArrayOf(sF0, 0f, sF1, 0f, sB1, 2 * th, sB0, 2 * th))
+            f += Face(listOf(q(sF1, th, z0), q(sB1, -th, z0), q(sB1, -th, z1), q(sF1, th, z1)), bias = -0.02f, after = body, mat = wl.chainMat,
+                uv = floatArrayOf(0f, z0, 2 * th, z0, 2 * th, z1, 0f, z1))
+            f += Face(listOf(q(sB0, -th, z0), q(sF0, th, z0), q(sF0, th, z1), q(sB0, -th, z1)), bias = -0.02f, after = body, mat = wl.chainMat,
+                uv = floatArrayOf(2 * th, z0, 0f, z0, 0f, z1, 2 * th, z1))
+        }
+        fun hbeam(zTop: Float, dia: Float) {
+            val rb = dia / 2; val zc = zTop - rb; val nb = 8
+            fun bp(s: Float, k: Int): FloatArray {
+                val an = 2 * PI * k / nb
+                val off = rb * cos(an).toFloat()
+                return W(px(s) - dy * off, py(s) + dx * off, zc + rb * sin(an).toFloat())
+            }
+            for (k in 0 until nb) {
+                f += Face(listOf(bp(0f, k), bp(l, k), bp(l, k + 1), bp(0f, k + 1)), bias = -0.02f, after = body, mat = wl.chainMat,
+                    uv = floatArrayOf(0f, k * rb, l, k * rb, l, (k + 1) * rb, 0f, (k + 1) * rb), tint = -1)
+            }
+            for (k in 1 until nb - 1) {
+                f += Face(listOf(bp(0f, 0), bp(0f, k), bp(0f, k + 1)), bias = -0.02f, after = body, mat = wl.chainMat, uv = floatArrayOf(0f, 0f, rb, 0f, 0f, rb), tint = -1)
+                f += Face(listOf(bp(l, 0), bp(l, k), bp(l, k + 1)), bias = -0.02f, after = body, mat = wl.chainMat, uv = floatArrayOf(0f, 0f, rb, 0f, 0f, rb), tint = -1)
+            }
+        }
+        if (wl.chainH > 0.01f) { if (wl.chainRound) hbeam(h, wl.chainH) else chainBand(h - wl.chainH, h) }
+        if (wl.chainBotH > 0.01f) { if (wl.chainRound) hbeam(wl.chainBotH, wl.chainBotH) else chainBand(0f, wl.chainBotH) }
+
+        // ---- contenu de chaque ouverture : tableau (jambages), cadre, vantail ou vitrage, poignée…
+        for (sp in spans) {
+            val o = sp.o
+            val near = refs.filter { it.s1 > sp.a - 1.5f && it.s0 < sp.e + 1.5f }.map { it.i }.toIntArray()
+            val wire0 = opWire(sp, 0f, 0f)
+            val clipF = wire0.map { q(it.first, hw, it.second) }
+            val clipB = wire0.map { q(it.first, -hw, it.second) }
+            fun cf(v: List<FloatArray>, mat: Mat?, color: Int, tint: Int, solid: Boolean = true, uv: FloatArray? = null, map: List<FloatArray>? = null) {
+                f += Face(v, color = color, mat = mat, uv = uv, tint = tint, map = map, clipA = clipF, clipB = clipB, after = near, solid = solid)
+            }
+            fun box(s0: Float, s1: Float, z0: Float, z1: Float, o0: Float, o1: Float, mat: Mat, tint: Int) {
+                cf(listOf(q(s0, o1, z0), q(s1, o1, z0), q(s1, o1, z1), q(s0, o1, z1)), mat, 0, tint)
+                cf(listOf(q(s1, o0, z0), q(s0, o0, z0), q(s0, o0, z1), q(s1, o0, z1)), mat, 0, tint)
+                cf(listOf(q(s0, o0, z1), q(s1, o0, z1), q(s1, o1, z1), q(s0, o1, z1)), mat, 0, tint)
+                cf(listOf(q(s0, o0, z0), q(s0, o1, z0), q(s0, o1, z1), q(s0, o0, z1)), mat, 0, tint)
+                cf(listOf(q(s1, o1, z0), q(s1, o0, z0), q(s1, o0, z1), q(s1, o1, z1)), mat, 0, tint)
+            }
+            val isDoor = o.type == OType.DOOR
+            val floor = isFloor(sp)
+
+            // tableau : l'épaisseur du mur à l'intérieur de l'ouverture (appui en béton pour les fenêtres)
+            val closed = !floor
+            val nSeg = if (closed) wire0.size else wire0.size - 1
+            var acc = 0f
+            for (i in 0 until nSeg) {
+                val p0 = wire0[i]; val p1 = wire0[(i + 1) % wire0.size]
+                val len = hypot(p1.first - p0.first, p1.second - p0.second)
+                val sillSeg = closed && i == wire0.size - 1 && o.shape != OShape.ROUND
+                val quadV = listOf(q(p0.first, hw, p0.second), q(p1.first, hw, p1.second), q(p1.first, -hw, p1.second), q(p0.first, -hw, p0.second))
+                cf(quadV, if (sillSeg) Mat.BETON else wl.mat, 0, if (sillSeg) -1 else wl.tint, solid = o.shape != OShape.RECT,
+                    uv = floatArrayOf(acc, 0f, acc + len, 0f, acc + len, wl.t, acc, wl.t))
+                acc += len
+            }
+
+            // cadre (dormant)
+            val fw = if (isDoor) 0.07f else 0.055f
+            val fd = (if (isDoor) wl.t - 0.02f else min(0.10f, wl.t - 0.03f)).coerceIn(0.04f, 0.18f)
+            val bf = if (isDoor && floor) 0f else fw
+            val innerW = opWire(sp, fw, bf)
+            val nr = if (bf > 0f) wire0.size else wire0.size - 1
+            for (i in 0 until nr) {
+                val i2 = (i + 1) % wire0.size
+                val a0 = wire0[i]; val a1 = wire0[i2]; val b0 = innerW[i]; val b1 = innerW[i2]
+                for (sd in listOf(1f, -1f)) {
+                    val oo = sd * fd / 2
+                    cf(listOf(q(a0.first, oo, a0.second), q(a1.first, oo, a1.second), q(b1.first, oo, b1.second), q(b0.first, oo, b0.second)), o.mat, 0, o.tint)
+                }
+                cf(listOf(q(b0.first, fd / 2, b0.second), q(b1.first, fd / 2, b1.second), q(b1.first, -fd / 2, b1.second), q(b0.first, -fd / 2, b0.second)), o.mat, 0, o.tint)
+            }
+
+            val sAi = sp.a + fw; val sEi = sp.e - fw
+            val zb = sp.sill + bf; val zt = sp.top - fw
+            val iw = sEi - sAi; val ih = zt - zb
+            val mid = (sp.a + sp.e) / 2
+            if (isDoor) {
+                // vantail plein : deux faces (bois en fil vertical), panneaux en relief, poignée, charnières, seuil
+                for (sd in listOf(1f, -1f)) {
+                    val oo = sd * 0.02f
+                    val mp = if (sd > 0) listOf(q(sAi, oo, zb), q(sEi, oo, zb), q(sEi, oo, zt), q(sAi, oo, zt))
+                             else listOf(q(sEi, oo, zb), q(sAi, oo, zb), q(sAi, oo, zt), q(sEi, oo, zt))
+                    val uvv = if (sd > 0) floatArrayOf(0f, 0f, 0f, iw, ih, iw, ih, 0f) else floatArrayOf(0f, iw, 0f, 0f, ih, 0f, ih, iw)
+                    cf(innerW.map { q(it.first, oo, it.second) }, o.mat, 0, o.tint, solid = false, uv = uvv, map = mp)
+                }
+                if (o.shape == OShape.RECT && (o.mat == Mat.BOIS || o.mat == Mat.PVC) && iw > 0.5f && ih > 1.2f) {
+                    val m = 0.11f
+                    val cols = if (iw > 0.65f) 2 else 1
+                    val pw = (iw - 2 * m - (cols - 1) * 0.09f) / cols
+                    for (cI in 0 until cols) {
+                        val s0 = sAi + m + cI * (pw + 0.09f); val s1 = s0 + pw
+                        for ((z0, z1) in listOf((zb + 0.10f) to (zb + ih * 0.52f), (zb + ih * 0.58f) to (zt - 0.10f))) {
+                            box(s0, s1, z0, z1, 0.02f, 0.031f, o.mat, 0xFFDADADA.toInt())
+                            box(s0, s1, z0, z1, -0.031f, -0.02f, o.mat, 0xFFDADADA.toInt())
+                        }
+                    }
+                }
+                val hingeLow = !o.flipHinge
+                val hs = if (hingeLow) sEi - 0.09f else sAi + 0.09f
+                val hz = min(zb + 1.0f, zt - 0.2f)
+                for (sd in listOf(1f, -1f)) {
+                    val a0 = if (sd > 0) 0.02f else -0.037f
+                    box(hs - 0.025f, hs + 0.025f, hz - 0.08f, hz + 0.08f, a0, a0 + 0.017f, Mat.ACIER, -1)
+                    val l0 = if (sd > 0) 0.037f else -0.057f
+                    val sa = if (hingeLow) hs - 0.11f else hs; val sb = if (hingeLow) hs else hs + 0.11f
+                    box(sa, sb, hz - 0.01f, hz + 0.01f, l0, l0 + 0.02f, Mat.ACIER, -1)
+                }
+                if (o.shape == OShape.RECT) {
+                    val sh = if (hingeLow) sAi - 0.004f else sEi - 0.012f
+                    for (zz in listOf(zb + 0.2f, (zb + zt) / 2, zt - 0.2f)) box(sh, sh + 0.016f, zz - 0.05f, zz + 0.05f, -0.03f, 0.03f, Mat.ACIER, 0xFF9E9E9E.toInt())
+                }
+                if (floor) box(sp.a, sp.e, 0f, 0.02f, -hw, hw, Mat.BETON, -1)
+            } else {
+                // vitrage, ouvrants, traverse, reflet
+                cf(innerW.map { q(it.first, 0f, it.second) }, null, 0x887FB8E6.toInt(), -1)
+                val bo = fd * 0.35f
+                when (o.shape) {
+                    OShape.RECT -> {
+                        val nS = when { iw < 0.7f -> 1; iw < 1.9f -> 2; iw < 3.0f -> 3; else -> 4 }
+                        for (k in 1 until nS) { val s = sAi + iw * k / nS; box(s - 0.025f, s + 0.025f, zb, zt, -bo, bo, o.mat, o.tint) }
+                        if (ih > 1.55f) { val z = zb + ih * 0.7f; box(sAi, sEi, z - 0.025f, z + 0.025f, -bo, bo, o.mat, o.tint) }
+                        val p0 = sAi + 0.12f * iw; val p1 = sAi + 0.28f * iw; val shift = 0.32f * iw
+                        cf(listOf(q(p0, 0.004f, zb), q(p1, 0.004f, zb), q(p1 + shift, 0.004f, zt), q(p0 + shift, 0.004f, zt)), null, 0x2EFFFFFF.toInt(), -1)
+                    }
+                    OShape.ARCH -> if (iw > 0.6f) box(mid - 0.02f, mid + 0.02f, zb, zt - 0.01f, -bo, bo, o.mat, o.tint)
+                    OShape.ROUND -> {
+                        val rr = (sp.top - sp.sill) / 2 - fw; val cz = sp.sill + (sp.top - sp.sill) / 2
+                        if (rr > 0.05f) {
+                            box(mid - 0.02f, mid + 0.02f, cz - rr, cz + rr, -bo, bo, o.mat, o.tint)
+                            box(mid - rr, mid + rr, cz - 0.02f, cz + 0.02f, -bo, bo, o.mat, o.tint)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ escaliers 3D
+    /** Barre de section carrée entre deux points (x, y, z) en repère plan. */
+    private fun bar3(f: MutableList<Face>, a: FloatArray, b: FloatArray, half: Float, col: Int, caps: Boolean = true) {
+        val ex = b[0] - a[0]; val ey = b[1] - a[1]; val ez = b[2] - a[2]
+        val len = sqrt(ex * ex + ey * ey + ez * ez)
+        if (len < 1e-4f) return
+        val ux = ex / len; val uy = ey / len; val uz = ez / len
+        val rx = if (abs(uz) > 0.95f) 1f else 0f; val rz = if (abs(uz) > 0.95f) 0f else 1f
+        var n1x = uy * rz; var n1y = uz * rx - ux * rz; var n1z = -uy * rx
+        val nl = sqrt(n1x * n1x + n1y * n1y + n1z * n1z).coerceAtLeast(1e-6f)
+        n1x /= nl; n1y /= nl; n1z /= nl
+        val n2x = uy * n1z - uz * n1y; val n2y = uz * n1x - ux * n1z; val n2z = ux * n1y - uy * n1x
+        val sg = arrayOf(floatArrayOf(-1f, -1f), floatArrayOf(1f, -1f), floatArrayOf(1f, 1f), floatArrayOf(-1f, 1f))
+        fun pt(base: FloatArray, k: Int) = W(base[0] + (n1x * sg[k][0] + n2x * sg[k][1]) * half,
+            base[1] + (n1y * sg[k][0] + n2y * sg[k][1]) * half, base[2] + (n1z * sg[k][0] + n2z * sg[k][1]) * half)
+        for (i in 0 until 4) { val j = (i + 1) % 4; f += Face(listOf(pt(a, i), pt(a, j), pt(b, j), pt(b, i)), color = col) }
+        if (caps) {
+            f += Face(listOf(pt(a, 0), pt(a, 1), pt(a, 2), pt(a, 3)), color = col)
+            f += Face(listOf(pt(b, 0), pt(b, 1), pt(b, 2), pt(b, 3)), color = col)
+        }
+    }
+
+    private fun addStair3d(f: MutableList<Face>, st: Stair) {
+        val g = stairGeo(st)
+        val rr = Math.toRadians(st.rot.toDouble()); val cr = cos(rr).toFloat(); val sr = sin(rr).toFloat()
+        fun wx(u: Float, v: Float) = st.x + u * cr - v * sr
+        fun wy(u: Float, v: Float) = st.y + u * sr + v * cr
+        for (t in g.treads) {
+            val n = t.pts.size / 2
+            val xs = FloatArray(n) { wx(t.pts[2 * it], t.pts[2 * it + 1]) }
+            val ys = FloatArray(n) { wy(t.pts[2 * it], t.pts[2 * it + 1]) }
+            val top = (0 until n).map { W(xs[it], ys[it], t.z) }
+            val refN = if (n <= 4) n else 3
+            val uvTop = FloatArray(2 * refN) { if (it % 2 == 0) xs[it / 2] else ys[it / 2] }
+            f += Face(top, mat = st.mat, uv = uvTop, tint = st.tint, map = if (n <= 4) null else top.take(3))
+            if (t.z0 > 0.001f) f += Face((0 until n).map { W(xs[it], ys[it], t.z0) }, mat = st.mat, uv = uvTop, tint = st.tint, map = if (n <= 4) null else top.take(3).map { floatArrayOf(it[0], it[1], t.z0) })
+            var acc = 0f
+            for (k in 0 until n) {
+                val k2 = (k + 1) % n
+                val len = hypot(xs[k2] - xs[k], ys[k2] - ys[k])
+                val lw = t.low[k]
+                if (lw < t.z - 0.004f) {
+                    f += Face(listOf(W(xs[k], ys[k], lw), W(xs[k2], ys[k2], lw), W(xs[k2], ys[k2], t.z), W(xs[k], ys[k], t.z)),
+                        mat = st.mat, uv = floatArrayOf(acc, lw, acc + len, lw, acc + len, t.z, acc, t.z), tint = st.tint)
+                }
+                acc += len
+            }
+        }
+        g.pole?.let { pl ->
+            val pts = (0 until 12).map { k -> val a = 2 * PI * k / 12; (wx(pl[0], pl[1]) + pl[2] * cos(a).toFloat()) to (wy(pl[0], pl[1]) + pl[2] * sin(a).toFloat()) }
+            extrude(f, pts, 0f, pl[3], Mat.ACIER, -1, 0f)
+        }
+        if (st.rail && !st.kind.entry) {
+            val wood = 0xFF6D4C41.toInt(); val metal = 0xFF455A64.toInt()
+            for (rl in g.rails) {
+                val m = rl.size / 3
+                val pt = Array(m) { floatArrayOf(wx(rl[3 * it], rl[3 * it + 1]), wy(rl[3 * it], rl[3 * it + 1]), rl[3 * it + 2]) }
+                for (i in 0 until m - 1) {
+                    bar3(f, pt[i], pt[i + 1], 0.03f, wood)
+                    val len = sqrt((pt[i + 1][0] - pt[i][0]).let { it * it } + (pt[i + 1][1] - pt[i][1]).let { it * it } + (pt[i + 1][2] - pt[i][2]).let { it * it })
+                    val nb = max(1, ceil(len / 0.16f).toInt())
+                    for (k in 0..nb) {
+                        if (k == nb && i < m - 2) continue
+                        val tt = k.toFloat() / nb
+                        val x = pt[i][0] + (pt[i + 1][0] - pt[i][0]) * tt; val y = pt[i][1] + (pt[i + 1][1] - pt[i][1]) * tt
+                        val z = pt[i][2] + (pt[i + 1][2] - pt[i][2]) * tt
+                        val post = (k == 0 && i == 0) || (k == nb && i == m - 2)
+                        bar3(f, floatArrayOf(x, y, z - 0.9f), floatArrayOf(x, y, z), if (post) 0.028f else 0.012f, metal, false)
+                    }
+                }
+            }
+        }
+    }
+
     private fun buildFaces(p: Project, b: FloatArray): List<Face> {
         val f = ArrayList<Face>()
         val g = 4f
         f += Face(listOf(W(b[0] - g, b[1] - g, -0.01f), W(b[2] + g, b[1] - g, -0.01f), W(b[2] + g, b[3] + g, -0.01f), W(b[0] - g, b[3] + g, -0.01f)), 0xFFC9D6BE.toInt(), 1000f)
-        for (wl in p.walls) {
-            shadow(f, corners(p, wl), wl.h)
-            val l = wl.len.coerceAtLeast(1e-4f)
-            val dx = (wl.bx - wl.ax) / l; val dy = (wl.by - wl.ay) / l
-            fun px(s: Float) = wl.ax + dx * s
-            fun py(s: Float) = wl.ay + dy * s
-            val en = p.ends(wl)
-            fun wbox(s0: Float, s1: Float, z0: Float, z1: Float, th: Float, mat: Mat, tint: Int, bias: Float = 0f) {
-                val nx = -dy * th / 2; val ny = dx * th / 2
-                val body = th >= wl.t - 1e-4f
-                val st = body && s0 <= 1e-4f
-                val ed = body && s1 >= l - 1e-4f
-                val a0L = s0 + (if (st) en[0] else 0f); val a0R = s0 + (if (st) en[1] else 0f)
-                val a1L = s1 + (if (ed) en[2] else 0f); val a1R = s1 + (if (ed) en[3] else 0f)
-                val c = floatArrayOf(px(a0L) + nx, py(a0L) + ny, px(a1L) + nx, py(a1L) + ny, px(a1R) - nx, py(a1R) - ny, px(a0R) - nx, py(a0R) - ny)
-                prism(f, c, floatArrayOf(a0L, a1L, a1R, a0R), floatArrayOf(0f, 0f, th, th), z0, z1, mat, tint, bias)
-            }
-            var cur = 0f
-            for (o in p.openings.filter { it.wallId == wl.id }.sortedBy { it.t }) {
-                val a = o.t * l - o.w / 2; val e = o.t * l + o.w / 2; val top = o.sill + o.h
-                if (o.shape != OShape.RECT) {
-                    if (a > cur + 1e-3f) wbox(cur, a, 0f, wl.h, wl.t, wl.mat, wl.tint)
-                    val rr = o.w / 2; val mid = (a + e) / 2
-                    val hTot = if (o.shape == OShape.ARCH) max(o.h, rr + 0.1f) else o.w
-                    val cz = if (o.shape == OShape.ARCH) o.sill + hTot - rr else o.sill + rr
-                    val n = 14
-                    for (i in 0 until n) {
-                        val s0 = a + o.w * i / n; val s1 = a + o.w * (i + 1) / n
-                        val dxm = ((s0 + s1) / 2 - mid).coerceIn(-rr, rr)
-                        val hh = sqrt(max(rr * rr - dxm * dxm, 0f))
-                        val zl = if (o.shape == OShape.ARCH) o.sill else cz - hh
-                        val zh = min(cz + hh, wl.h)
-                        if (zl > 0.01f) wbox(s0, s1, 0f, zl, wl.t, wl.mat, wl.tint)
-                        if (zh < wl.h - 0.01f) wbox(s0, s1, zh, wl.h, wl.t, wl.mat, wl.tint)
-                    }
-                    val prof = ArrayList<Pair<Float, Float>>()
-                    if (o.shape == OShape.ARCH) {
-                        prof.add(a to o.sill); prof.add(e to o.sill)
-                        for (k in 0..16) { val th = PI * k / 16; prof.add((mid + rr * cos(th).toFloat()) to (cz + rr * sin(th).toFloat())) }
-                    } else {
-                        for (k in 0 until 24) { val th = 2 * PI * k / 24; prof.add((mid + rr * cos(th).toFloat()) to (cz + rr * sin(th).toFloat())) }
-                    }
-                    for (k in 1 until prof.size - 1) {
-                        val p0 = prof[0]; val p1 = prof[k]; val p2 = prof[k + 1]
-                        val pts3 = listOf(W(px(p0.first), py(p0.first), p0.second), W(px(p1.first), py(p1.first), p1.second), W(px(p2.first), py(p2.first), p2.second))
-                        if (o.type == OType.WINDOW) f += Face(pts3, 0x887FB8E6.toInt(), -0.1f)
-                        else f += Face(pts3, bias = -0.1f, mat = o.mat, uv = floatArrayOf(p0.first - a, p0.second, p1.first - a, p1.second, p2.first - a, p2.second), tint = o.tint)
-                    }
-                    cur = max(cur, e)
-                    continue
-                }
-                if (a > cur + 1e-3f) wbox(cur, a, 0f, wl.h, wl.t, wl.mat, wl.tint)
-                if (o.sill > 0.01f) wbox(a, e, 0f, o.sill, wl.t, wl.mat, wl.tint)
-                if (top < wl.h - 0.01f) wbox(a, e, top, wl.h, wl.t, wl.mat, wl.tint)
-                val fw = 0.06f; val ft = wl.t * 0.6f
-                wbox(a, a + fw, o.sill, top, ft, o.mat, o.tint); wbox(e - fw, e, o.sill, top, ft, o.mat, o.tint)
-                wbox(a + fw, e - fw, top - fw, top, ft, o.mat, o.tint)
-                if (o.type == OType.WINDOW) {
-                    wbox(a + fw, e - fw, o.sill, o.sill + fw, ft, o.mat, o.tint)
-                    if (o.w > 1.0f) wbox((a + e) / 2 - fw / 2, (a + e) / 2 + fw / 2, o.sill, top, ft, o.mat, o.tint)
-                    f += Face(listOf(W(px(a + fw), py(a + fw), o.sill + fw), W(px(e - fw), py(e - fw), o.sill + fw), W(px(e - fw), py(e - fw), top - fw), W(px(a + fw), py(a + fw), top - fw)), 0x887FB8E6.toInt(), -0.1f)
-                } else {
-                    val dw = o.w - 2 * fw
-                    f += Face(listOf(W(px(a + fw), py(a + fw), 0f), W(px(e - fw), py(e - fw), 0f), W(px(e - fw), py(e - fw), top - fw), W(px(a + fw), py(a + fw), top - fw)),
-                        bias = -0.1f, mat = o.mat, uv = floatArrayOf(0f, 0f, dw, 0f, dw, top - fw, 0f, top - fw), tint = o.tint)
-                }
-                cur = max(cur, e)
-            }
-            if (l > cur + 1e-3f) wbox(cur, l, 0f, wl.h, wl.t, wl.mat, wl.tint)
-            fun hbeam(zTop: Float, dia: Float) {
-                val rb = dia / 2; val zc = zTop - rb; val nb = 8
-                fun bp(s: Float, k: Int): FloatArray {
-                    val an = 2 * PI * k / nb
-                    val off = rb * cos(an).toFloat()
-                    return W(px(s) - dy * off, py(s) + dx * off, zc + rb * sin(an).toFloat())
-                }
-                for (k in 0 until nb) {
-                    f += Face(listOf(bp(0f, k), bp(l, k), bp(l, k + 1), bp(0f, k + 1)), bias = -0.02f, mat = wl.chainMat,
-                        uv = floatArrayOf(0f, k * rb, l, k * rb, l, (k + 1) * rb, 0f, (k + 1) * rb), tint = -1)
-                }
-                for (k in 1 until nb - 1) {
-                    f += Face(listOf(bp(0f, 0), bp(0f, k), bp(0f, k + 1)), bias = -0.02f, mat = wl.chainMat, uv = floatArrayOf(0f, 0f, rb, 0f, 0f, rb), tint = -1)
-                    f += Face(listOf(bp(l, 0), bp(l, k), bp(l, k + 1)), bias = -0.02f, mat = wl.chainMat, uv = floatArrayOf(0f, 0f, rb, 0f, 0f, rb), tint = -1)
-                }
-            }
-            if (wl.chainH > 0.01f) { if (wl.chainRound) hbeam(wl.h, wl.chainH) else wbox(0f, l, wl.h - wl.chainH, wl.h, wl.t + wl.chainExtra, wl.chainMat, -1, -0.02f) }
-            if (wl.chainBotH > 0.01f) { if (wl.chainRound) hbeam(wl.chainBotH, wl.chainBotH) else wbox(0f, l, 0f, wl.chainBotH, wl.t + wl.chainExtra, wl.chainMat, -1, -0.02f) }
-        }
+        for (wl in p.walls) addWall3d(f, p, wl)
         for (col in p.columns) {
             val hx = col.size / 2; val hy = col.depth / 2
             val c = floatArrayOf(col.x - hx, col.y - hy, col.x + hx, col.y - hy, col.x + hx, col.y + hy, col.x - hx, col.y + hy)
@@ -522,6 +882,7 @@ object Render {
             }
         }
         for (sl in p.slabs) if (sl.pts.size >= 3) addSlab(f, sl)
+        for (st in p.stairs) addStair3d(f, st)
         for (dc in p.decos) addDeco(f, dc)
         roofFaces(f, p, b, p.walls.maxOfOrNull { it.h } ?: 2.5f)
         return f
@@ -548,53 +909,101 @@ object Render {
         }
         val lx = 0.35f; val ly = -0.5f; val lz = 0.8f
         val ll = sqrt(lx * lx + ly * ly + lz * lz)
-        val items = buildFaces(p, b).map { fc ->
+        val faces = buildFaces(p, b)
+        val nF = faces.size
+        val tp = ArrayList<List<FloatArray>>(nF)
+        val rp = ArrayList<List<FloatArray>>(nF)
+        val keys = FloatArray(nF)
+        for ((i, fc) in faces.withIndex()) {
             val pts = fc.v.map { tr(it) }
-            Triple(fc, pts, pts.map { it[2] }.average().toFloat() + fc.bias)
-        }.sortedByDescending { it.third }
+            tp.add(pts)
+            val mp = fc.map
+            val ref = if (mp != null) mp.map { tr(it) } else pts
+            rp.add(ref)
+            keys[i] = ref.map { it[2] }.average().toFloat() + fc.bias
+        }
+        // le contenu d'une ouverture (cadre, vantail, vitrage…) est toujours dessiné après les morceaux de mur voisins
+        for ((i, fc) in faces.withIndex()) {
+            val af = fc.after ?: continue
+            var mn = Float.MAX_VALUE
+            for (j in af) mn = min(mn, keys[j])
+            if (mn < Float.MAX_VALUE) keys[i] = min(keys[i], mn - 0.001f)
+        }
+        val order = faces.indices.sortedByDescending { keys[it] }
         val edge = paint(0x22000000, Paint.Style.STROKE, 1f)
-        for ((fc, pts, _) in items) {
-            val a = fc.v[0]; val bb = fc.v[1]; val cc = fc.v[2]
+        val clipCache = java.util.IdentityHashMap<List<FloatArray>, Path>()
+        fun polyPath(pts: List<FloatArray>) = Path().apply {
+            moveTo(pts[0][0], pts[0][1]); for (i in 1 until pts.size) lineTo(pts[i][0], pts[i][1]); close()
+        }
+        fun clipFor(fc: Face): Path? {
+            val ca = fc.clipA ?: return null
+            val cb = fc.clipB ?: return null
+            clipCache[ca]?.let { return it }
+            val ta = ca.map { tr(it) }; val tb = cb.map { tr(it) }
+            val da = ta.map { it[2] }.average(); val db = tb.map { it[2] }.average()
+            val pa = polyPath(if (da <= db) ta else tb)
+            clipCache[ca] = pa
+            return pa
+        }
+        for (i in order) {
+            val fc = faces[i]
+            val pts = tp[i]; val ref = rp[i]
+            val r3 = fc.map ?: fc.v
+            val a = r3[0]; val bb = r3[1]; val cc = r3[2]
             val ux = bb[0] - a[0]; val uy = bb[1] - a[1]; val uz = bb[2] - a[2]
             val vx = cc[0] - a[0]; val vy = cc[1] - a[1]; val vz = cc[2] - a[2]
             var nx = uy * vz - uz * vy; var ny = uz * vx - ux * vz; var nz = ux * vy - uy * vx
             val nl = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-6f)
             nx /= nl; ny /= nl; nz /= nl
             val sh = 0.6f + 0.4f * abs((nx * lx + ny * ly + nz * lz) / ll)
-            val path = Path().apply {
-                moveTo(pts[0][0], pts[0][1]); for (i in 1 until pts.size) lineTo(pts[i][0], pts[i][1]); close()
+            val path = polyPath(pts)
+            if (fc.holes.isNotEmpty()) {
+                path.fillType = Path.FillType.EVEN_ODD
+                for (hl in fc.holes) {
+                    val hp = hl.map { tr(it) }
+                    path.moveTo(hp[0][0], hp[0][1]); for (k in 1 until hp.size) path.lineTo(hp[k][0], hp[k][1]); path.close()
+                }
             }
+            val cp = clipFor(fc)
+            if (cp != null) { c.save(); c.clipPath(cp) }
             val m = fc.mat; val uv = fc.uv
+            val opaque = m != null || Color.alpha(fc.color) == 255
             var drawn = false
-            if (m != null && uv != null && pts.size <= 4) {
-                val n = pts.size
+            if (m != null && uv != null && !fc.solid && ref.size <= 4 && uv.size >= 2 * ref.size) {
+                val n = ref.size
                 val k = Textures.S / m.tileM
                 val src = FloatArray(2 * n) { uv[it] * k }
-                val dst = FloatArray(2 * n) { pts[it / 2][it % 2] }
+                val dst = FloatArray(2 * n) { ref[it / 2][it % 2] }
                 val mx = Matrix()
                 if (mx.setPolyToPoly(src, 0, dst, 0, n)) {
                     val shader = BitmapShader(Textures.get(m), Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
                     shader.setLocalMatrix(mx)
-                    val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    val tpnt = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         this.shader = shader; isFilterBitmap = true
                         colorFilter = LightingColorFilter(Color.rgb(
                             (Color.red(fc.tint) * sh).toInt().coerceIn(0, 255),
                             (Color.green(fc.tint) * sh).toInt().coerceIn(0, 255),
                             (Color.blue(fc.tint) * sh).toInt().coerceIn(0, 255)), 0)
+                        // le léger contour de même teinte referme les jointures entre morceaux voisins
+                        style = Paint.Style.FILL_AND_STROKE; strokeWidth = 0.8f; strokeJoin = Paint.Join.ROUND
                     }
-                    c.drawPath(path, tp); drawn = true
+                    c.drawPath(path, tpnt); drawn = true
                 }
             }
             if (!drawn) {
                 val base = if (m != null) m.base else fc.color
+                val tn = if (m != null) fc.tint else -1
                 val col = Color.argb(
                     if (m != null) 255 else Color.alpha(base),
-                    (Color.red(base) * sh).toInt().coerceIn(0, 255),
-                    (Color.green(base) * sh).toInt().coerceIn(0, 255),
-                    (Color.blue(base) * sh).toInt().coerceIn(0, 255))
-                c.drawPath(path, paint(col))
+                    (Color.red(base) * sh * Color.red(tn) / 255f).toInt().coerceIn(0, 255),
+                    (Color.green(base) * sh * Color.green(tn) / 255f).toInt().coerceIn(0, 255),
+                    (Color.blue(base) * sh * Color.blue(tn) / 255f).toInt().coerceIn(0, 255))
+                val pt = paint(col, if (opaque) Paint.Style.FILL_AND_STROKE else Paint.Style.FILL, 0.8f)
+                pt.strokeJoin = Paint.Join.ROUND
+                c.drawPath(path, pt)
             }
-            c.drawPath(path, edge)
+            if (!fc.noEdge) c.drawPath(path, edge)
+            if (cp != null) c.restore()
         }
     }
 }

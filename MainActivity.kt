@@ -100,7 +100,11 @@ fun HomeScreen(onOpen: (String) -> Unit, onCreate: (String) -> Unit) {
         Button(
             onClick = { newName = ""; showNew = true },
             modifier = Modifier.fillMaxWidth().height(58.dp), colors = btnColors(true)
-        ) { Text("＋ Nouveau projet", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+        ) {
+            IconGlyph(Ico.PLUS, 26.dp, Color.White)
+            Spacer(Modifier.width(8.dp))
+            Text("Nouveau projet", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        }
         Spacer(Modifier.height(14.dp))
         Text("Mes projets", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         if (items.isEmpty()) {
@@ -121,7 +125,9 @@ fun HomeScreen(onOpen: (String) -> Unit, onCreate: (String) -> Unit) {
                         Text(nm, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         Text(fmt.format(java.util.Date(ts)), fontSize = 12.sp, color = Color.Gray)
                     }
-                    TextButton(onClick = { toDelete = nm }) { Text("Supprimer", color = Color(0xFFD32F2F)) }
+                    Box(Modifier.size(46.dp).clip(CircleShape).clickable { toDelete = nm }, contentAlignment = Alignment.Center) {
+                        IconGlyph(Ico.TRASH, 26.dp, Color(0xFFD32F2F))
+                    }
                 }
             }
         }
@@ -229,8 +235,7 @@ fun ShapeSizeRow(p: Project, tool: Tool, forme: Forme) {
         NumBox(wTxt) { wTxt = it }
         if (forme != Forme.LINE) { Text("× Profondeur", fontSize = 13.sp); NumBox(dTxt) { dTxt = it } }
         Text("m", fontSize = 13.sp)
-        Button(
-            onClick = {
+        ToolBtn(Ico.PLUS, "Créer au centre", true, Modifier.width(104.dp)) {
                 val w = wTxt.replace(',', '.').toFloatOrNull() ?: 0f
                 val d = if (forme == Forme.LINE) 0f else (dTxt.replace(',', '.').toFloatOrNull() ?: 0f)
                 if (w < 0.2f || (forme != Forme.LINE && d < 0.2f)) {
@@ -243,9 +248,7 @@ fun ShapeSizeRow(p: Project, tool: Tool, forme: Forme) {
                         Toast.makeText(ctx, if (tool == Tool.WALL) p.subtractFromWalls(pts) else p.subtractFromSlabs(pts, tool == Tool.SURFACE), Toast.LENGTH_LONG).show()
                     } else if (tool == Tool.WALL) p.addWalls(p.outlineWalls(pts, p.tplWall, forme != Forme.LINE)) else if (tool == Tool.SURFACE) p.addSurface(pts) else p.addSlab(pts)
                 }
-            },
-            colors = btnColors(true), contentPadding = PaddingValues(horizontal = 10.dp)
-        ) { Text("Créer au centre", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+        }
     }
 }
 
@@ -375,6 +378,13 @@ fun OpeningPanel(o: Opening, onChange: (Opening) -> Unit) {
         LabeledSlider("Largeur", o.w, 0.3f..4f, { "%.2f m".format(it) }) { onChange(o.copy(w = it)) }
         LabeledSlider("Hauteur", o.h, 0.3f..3f, { "%.2f m".format(it) }) { onChange(o.copy(h = it)) }
     }
+    if (o.type == OType.DOOR) {
+        Text("Ouverture de la porte", fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ToolBtn(Ico.FLIP, "Autre sens", o.flipSide, Modifier.width(86.dp)) { onChange(o.copy(flipSide = !o.flipSide)) }
+            ToolBtn(Ico.FLIP, "Autre charnière", o.flipHinge, Modifier.width(112.dp)) { onChange(o.copy(flipHinge = !o.flipHinge)) }
+        }
+    }
     if (o.type == OType.WINDOW || o.shape == OShape.ROUND) LabeledSlider("Allège", o.sill, 0f..2f, { "%.2f m".format(it) }) { onChange(o.copy(sill = it)) }
     Text("Matériau du cadre", fontSize = 12.sp); MatRow(FRAME_MATS, o.mat) { onChange(o.copy(mat = it)) }
     Text("Couleur", fontSize = 12.sp); TintRow(o.tint) { onChange(o.copy(tint = it)) }
@@ -409,14 +419,8 @@ fun SlabPanel(sl: Slab, p: Project? = null, onChange: (Slab) -> Unit) {
 @Composable
 fun AddSubRow(p: Project) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(
-            onClick = { p.subtractOn = false }, modifier = Modifier.weight(1f).height(44.dp),
-            colors = btnColors(!p.subtractOn)
-        ) { Text("➕ Ajouter", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
-        Button(
-            onClick = { p.subtractOn = true }, modifier = Modifier.weight(1f).height(44.dp),
-            colors = if (p.subtractOn) ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F), contentColor = Color.White) else btnColors(false)
-        ) { Text("➖ Soustraire", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+        ToolBtn(Ico.PLUS, "Ajouter", !p.subtractOn, Modifier.weight(1f)) { p.subtractOn = false }
+        ToolBtn(Ico.MINUS, "Soustraire", p.subtractOn, Modifier.weight(1f), if (p.subtractOn) Color(0xFFD32F2F) else null) { p.subtractOn = true }
     }
     if (p.subtractOn) {
         Text("Soustraire : tracez une forme (rectangle, cercle…). La partie des murs / dalles / surfaces qu'elle recouvre est retirée.", fontSize = 12.sp, color = Color(0xFFD32F2F))
@@ -444,9 +448,7 @@ fun DecoPanel(d: Deco, p: Project, onChange: (Deco) -> Unit) {
     LabeledSlider("Hauteur", d.h, 0.05f..6f, { "%.2f m".format(it) }) { onChange(d.copy(h = it)) }
     LabeledSlider("Rotation", d.rot, 0f..360f, { "${it.roundToInt()}°" }) { onChange(d.copy(rot = it)) }
     Text("Couleur", fontSize = 12.sp); TintRow(d.tint) { onChange(d.copy(tint = it)) }
-    Button(onClick = { p.duplicateDeco(d.id) }, colors = btnColors(true), contentPadding = PaddingValues(horizontal = 12.dp)) {
-        Text("Dupliquer", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-    }
+    ToolBtn(Ico.COPY, "Dupliquer", false, Modifier.width(92.dp)) { p.duplicateDeco(d.id) }
 }
 
 @Composable
@@ -460,8 +462,8 @@ fun FormeRow(sel: Forme, options: List<Forme>, onPick: (Forme) -> Unit) {
 fun SelectHint(p: Project) {
     Text("Touchez des éléments pour les sélectionner (plusieurs possible). Retouchez-en un pour le retirer.", fontSize = 13.sp)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = { p.selectAll() }, colors = btnColors(true)) { Text("Tout sélectionner", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
-        Button(onClick = { p.toggleSel(null) }, colors = btnColors(false)) { Text("Aucun", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+        ToolBtn(Ico.CHECK, "Tout choisir", true, Modifier.width(96.dp)) { p.selectAll() }
+        ToolBtn(Ico.CLOSE, "Aucun", false, Modifier.width(72.dp)) { p.toggleSel(null) }
     }
 }
 
@@ -471,14 +473,14 @@ fun MultiPanel(p: Project) {
     val ws = p.multi.filterIsInstance<Sel.W>().mapNotNull { s -> p.walls.firstOrNull { it.id == s.id } }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("${p.multi.size} éléments sélectionnés", Modifier.weight(1f), fontSize = 14.sp)
-        TextButton(onClick = { p.toggleSel(null) }) { Text("Aucun") }
-        TextButton(onClick = { p.deleteSel() }) { Text("Supprimer tout") }
+        ToolBtn(Ico.CLOSE, "Aucun", false, Modifier.width(72.dp)) { p.toggleSel(null) }
+        Spacer(Modifier.width(6.dp))
+        ToolBtn(Ico.TRASH, "Tout supprimer", false, Modifier.width(104.dp), Color(0xFFD32F2F)) { p.deleteSel() }
     }
     if (ws.size == 2) {
-        Button(
-            onClick = { Toast.makeText(ctx, p.joinWalls(ws[0].id, ws[1].id), Toast.LENGTH_LONG).show() },
-            modifier = Modifier.fillMaxWidth().height(48.dp), colors = btnColors(true)
-        ) { Text("Joindre les 2 murs", fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+        ToolBtn(Ico.WALL, "Joindre les 2 murs", true, Modifier.fillMaxWidth()) {
+            Toast.makeText(ctx, p.joinWalls(ws[0].id, ws[1].id), Toast.LENGTH_LONG).show()
+        }
     } else {
         Text("Sélectionnez exactement 2 murs pour les joindre (coin ou T).", fontSize = 12.sp)
     }
@@ -496,11 +498,11 @@ fun MultiPanel(p: Project) {
 @Composable
 fun PropsPanel(p: Project, tool: Tool, forme: Forme, onForme: (Forme) -> Unit) {
     val sel = p.sel
-    if (sel == null && tool !in listOf(Tool.SELECT, Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.DECO, Tool.COLUMN, Tool.DOOR, Tool.WINDOW)) return
+    if (sel == null && tool !in listOf(Tool.SELECT, Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.DECO, Tool.COLUMN, Tool.DOOR, Tool.WINDOW, Tool.STAIR, Tool.ENTRY)) return
     @Composable fun header(title: String, deletable: Boolean) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), fontSize = 14.sp)
-            if (deletable) TextButton(onClick = { p.deleteSel() }) { Text("Supprimer") }
+            if (deletable) ToolBtn(Ico.TRASH, "Supprimer", false, Modifier.width(84.dp), Color(0xFFD32F2F)) { p.deleteSel() }
         }
     }
     Column(Modifier.fillMaxWidth().heightIn(max = 230.dp).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp)) {
@@ -514,6 +516,9 @@ fun PropsPanel(p: Project, tool: Tool, forme: Forme, onForme: (Forme) -> Unit) {
             sel is Sel.C -> p.columns.firstOrNull { it.id == sel.id }?.let { header("Poteau sélectionné", true); ColumnPanel(it) { n -> p.updateColumn(n) } }
             sel is Sel.S -> p.slabs.firstOrNull { it.id == sel.id }?.let { header(if (it.name != "Dalle") it.name + " (surface) sélectionnée" else "Dalle sélectionnée", true); SlabPanel(it, p) { n -> p.updateSlab(n) } }
             sel is Sel.D -> p.decos.firstOrNull { it.id == sel.id }?.let { header("Objet sélectionné", true); DecoPanel(it, p) { n -> p.updateDeco(n) } }
+            sel is Sel.T -> p.stairs.firstOrNull { it.id == sel.id }?.let {
+                header(if (it.kind.entry) "Marches d'entrée sélectionnées" else "Escalier sélectionné", true); StairPanel(it) { n -> p.updateStair(n) }
+            }
             tool == Tool.SELECT -> SelectHint(p)
             tool == Tool.WALL -> {
                 header("Mur : choisissez la forme puis tracez au doigt", false)
@@ -538,8 +543,52 @@ fun PropsPanel(p: Project, tool: Tool, forme: Forme, onForme: (Forme) -> Unit) {
             tool == Tool.COLUMN -> { header("Style des nouveaux poteaux", false); ColumnPanel(p.tplCol) { p.tplCol = it } }
             tool == Tool.DOOR -> { header("Style des nouvelles portes", false); OpeningPanel(p.tplDoor) { p.tplDoor = it } }
             tool == Tool.WINDOW -> { header("Style des nouvelles fenêtres", false); OpeningPanel(p.tplWin) { p.tplWin = it } }
+            tool == Tool.STAIR -> { header("Escalier : choisissez le type, puis touchez le plan", false); StairPanel(p.tplStair) { p.tplStair = it } }
+            tool == Tool.ENTRY -> { header("Marches d'entrée : touchez le plan près d'une porte, elles se calent contre le mur", false); StairPanel(p.tplEntry) { p.tplEntry = it } }
         }
     }
+}
+
+@Composable
+fun StairPanel(st: Stair, onChange: (Stair) -> Unit) {
+    val spiral = st.kind == StairKind.SPIRAL
+    val entry = st.kind.entry
+    Text("Type", fontSize = 12.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        StairKind.values().filter { it.entry == entry }.forEach { k ->
+            Chip(k.label, st.kind == k) {
+                onChange(stairDefaults(k).copy(id = st.id, x = st.x, y = st.y, rot = st.rot, mat = st.mat, tint = st.tint))
+            }
+        }
+    }
+    if (spiral) LabeledSlider("Diamètre", st.w, 0.8f..2.5f, { "%.2f m".format(it) }) { onChange(st.copy(w = it)) }
+    else LabeledSlider("Largeur", st.w, 0.6f..3.5f, { "%.2f m".format(it) }) { onChange(st.copy(w = it)) }
+    if (entry) {
+        LabeledSlider("Hauteur du seuil", st.rise, 0.1f..1.2f, { "${(it * 100).roundToInt()} cm" }) { onChange(st.copy(rise = it)) }
+        LabeledSlider("Marches", st.steps.toFloat(), 1f..8f, { "${it.roundToInt()} marches" }) { onChange(st.copy(steps = it.roundToInt().coerceIn(1, 8))) }
+        LabeledSlider("Palier", st.landing, 0.4f..3f, { "%.2f m".format(it) }) { onChange(st.copy(landing = it)) }
+    } else {
+        LabeledSlider("Hauteur à monter", st.rise, 1f..6f, { "%.2f m".format(it) }) { onChange(st.copy(rise = it)) }
+        LabeledSlider("Marches", st.steps.toFloat(), 3f..30f, { "${it.roundToInt()} marches" }) { onChange(st.copy(steps = it.roundToInt().coerceIn(3, 30))) }
+    }
+    if (!spiral) LabeledSlider("Giron", st.tread, 0.15f..0.45f, { "${(it * 100).roundToInt()} cm" }) { onChange(st.copy(tread = it)) }
+    LabeledSlider("Rotation", st.rot, 0f..360f, { "${it.roundToInt()}°" }) { onChange(st.copy(rot = it)) }
+    if (!entry) {
+        if (st.kind != StairKind.STRAIGHT) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Chip("Virage à gauche", !st.mirror) { onChange(st.copy(mirror = false)) }
+                Chip("Virage à droite", st.mirror) { onChange(st.copy(mirror = true)) }
+            }
+        }
+        Chip("Garde-corps : " + (if (st.rail) "oui" else "non"), st.rail) { onChange(st.copy(rail = !st.rail)) }
+    }
+    Text("Matériau", fontSize = 12.sp); MatRow(STRUCT_MATS, st.mat) { onChange(st.copy(mat = it)) }
+    Text("Couleur", fontSize = 12.sp); TintRow(st.tint) { onChange(st.copy(tint = it)) }
+    val riser = (stairRiser(st) * 100).roundToInt()
+    Text(
+        "Hauteur de marche " + riser + " cm  ·  Giron " + (st.tread * 100).roundToInt() + " cm  ·  " + stairComfort(st),
+        fontSize = 12.sp, color = Color(0xFF455A64)
+    )
 }
 
 @Composable
@@ -600,60 +649,48 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                 Text("Conception de Plan", fontSize = 11.sp, color = Color.Gray)
                 Text(projName, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             }
-            TextButton(onClick = onHome) { Text("📁 Projets", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+            ToolBtn(Ico.FOLDER, "Projets", false, Modifier.width(66.dp)) { onHome() }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Button(onClick = { project.undo() }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(4.dp), colors = btnColors(true)) { Text("↶ Retour", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
-            Button(
-                onClick = {
-                    if (project.sel != null) project.deleteSel()
-                    else Toast.makeText(ctx, "Outil Sélection : touchez un mur, poteau, porte ou fenêtre, puis Supprimer", Toast.LENGTH_LONG).show()
-                },
-                modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(4.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F), contentColor = Color.White)
-            ) { Text("Supprimer", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
-            Button(
-                onClick = {
-                    Store.save(ctx, projName, project)
-                    Toast.makeText(ctx, "Projet « $projName » enregistré (plan.json + plan 2D)", Toast.LENGTH_LONG).show()
-                },
-                modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(4.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32), contentColor = Color.White)
-            ) { Text("Enregistrer", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+            ToolBtn(Ico.UNDO, "Retour", false, Modifier.weight(1f)) { project.undo() }
+            ToolBtn(Ico.TRASH, "Supprimer", false, Modifier.weight(1f), Color(0xFFD32F2F)) {
+                if (project.sel != null) project.deleteSel()
+                else Toast.makeText(ctx, "Avec l'outil Choisir, touchez un élément du plan, puis appuyez sur Supprimer", Toast.LENGTH_LONG).show()
+            }
+            ToolBtn(Ico.SAVE, "Enregistrer", false, Modifier.weight(1f), Color(0xFF2E7D32)) {
+                Store.save(ctx, projName, project)
+                Toast.makeText(ctx, "Projet « $projName » enregistré", Toast.LENGTH_LONG).show()
+            }
             Box(Modifier.weight(1f)) {
-                Button(onClick = { menu = true }, modifier = Modifier.fillMaxWidth().height(48.dp), contentPadding = PaddingValues(4.dp), colors = btnColors(true)) { Text("Exporter", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                ToolBtn(Ico.EXPORT, "Exporter", false, Modifier.fillMaxWidth()) { menu = true }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     val imgDir = "Images/ConceptionDePlan/$projName"
                     val docDir = "Téléchargements/ConceptionDePlan/$projName"
-                    DropdownMenuItem(text = { Text("Plan 2D (PNG)") }, onClick = {
+                    DropdownMenuItem(text = { Text("Plan 2D (image)") }, onClick = {
                         menu = false; toast(Export.savePng(ctx, Export.planBitmap(project), "plan2d", projName), imgDir)
                     })
                     DropdownMenuItem(text = { Text("Plan 2D (PDF)") }, onClick = {
                         menu = false; toast(Export.savePdf(ctx, project, yaw, pitch, zoom, projName, true), docDir)
                     })
-                    DropdownMenuItem(text = { Text("Vue 3D (PNG)") }, onClick = {
+                    DropdownMenuItem(text = { Text("Vue 3D (image)") }, onClick = {
                         menu = false; toast(Export.savePng(ctx, Export.view3dBitmap(project, yaw, pitch, zoom), "vue3d", projName), imgDir)
                     })
-                    DropdownMenuItem(text = { Text("4 façades (PNG)") }, onClick = {
+                    DropdownMenuItem(text = { Text("4 façades (images)") }, onClick = {
                         menu = false
                         toast(FACADES.all { (n, a) -> Export.savePng(ctx, Export.facadeBitmap(project, n, a), "facade_$n", projName) }, imgDir)
                     })
                     DropdownMenuItem(text = { Text("Projet complet (PDF)") }, onClick = {
                         menu = false; toast(Export.savePdf(ctx, project, yaw, pitch, zoom, projName), docDir)
                     })
-                    DropdownMenuItem(text = { Text("Copie de sauvegarde du plan (.json)") }, onClick = {
+                    DropdownMenuItem(text = { Text("Copie de sauvegarde du plan") }, onClick = {
                         menu = false; toast(Export.saveJson(ctx, project, projName), docDir)
                     })
                 }
             }
         }
         Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("2D", "3D", "Façades", "Toit").forEachIndexed { i, t ->
-                Button(
-                    onClick = { tab = i; project.sel = null },
-                    modifier = Modifier.weight(1f).height(54.dp), contentPadding = PaddingValues(4.dp),
-                    colors = btnColors(tab == i)
-                ) { Text(t, fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+            listOf(Ico.PLAN2D to "Plan 2D", Ico.CUBE to "Vue 3D", Ico.FACADE to "Façades", Ico.ROOF to "Toit", Ico.IMAGE to "Image").forEachIndexed { i, t ->
+                ToolBtn(t.first, t.second, tab == i, Modifier.weight(1f)) { tab = i; project.sel = null }
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -668,41 +705,23 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                 }
                 2 -> Column(Modifier.fillMaxSize()) {
                     Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FACADES.forEachIndexed { i, _ ->
-                            Button(
-                                onClick = { facade = i }, modifier = Modifier.weight(1f).height(50.dp), contentPadding = PaddingValues(2.dp),
-                                colors = btnColors(facade == i)
-                            ) { Text("Façade ${i + 1}", fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+                        FACADES.forEachIndexed { i, f ->
+                            ToolBtn(Ico.FACADE, f.first, facade == i, Modifier.weight(1f)) { facade = i }
                         }
                     }
                     Text("Façade ${facade + 1} : côté ${FACADES[facade].first}", Modifier.padding(horizontal = 12.dp), fontSize = 13.sp)
                     Scene(project, FACADES[facade].second, 0f, 1f, true, Modifier.weight(1f).fillMaxWidth())
                 }
-                else -> Column(Modifier.fillMaxSize()) {
+                3 -> Column(Modifier.fillMaxSize()) {
                     Scene(project, yaw, pitch, zoom, false, Modifier.weight(1f).fillMaxWidth(), orbit)
                     RoofPanel(project)
                 }
+                else -> ImageTab(project, projName) { tab = 0 }
             }
         }
         if (tab == 0) {
             PropsPanel(project, tool, forme, onForme)
-            val groups = listOf(
-                "Sélection" to listOf(Tool.SELECT, Tool.MOVE, Tool.PAN, Tool.ERASE),
-                "Structure" to listOf(Tool.WALL, Tool.COLUMN, Tool.SLAB),
-                "Ouvertures" to listOf(Tool.DOOR, Tool.WINDOW),
-                "Sols" to listOf(Tool.SURFACE),
-                "Décor" to listOf(Tool.DECO)
-            )
-            val active = groups.firstOrNull { tool in it.second } ?: groups[0]
-            fun pick(t: Tool) { tool = t; if (t != Tool.SELECT && t != Tool.MOVE) project.sel = null }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                groups.forEach { g -> Chip(g.first, g === active) { pick(g.second.first()) } }
-            }
-            if (active.second.size > 1) {
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    active.second.forEach { t -> Chip(t.label, tool == t) { pick(t) } }
-                }
-            }
+            ToolRail(tool) { t -> tool = t; if (t != Tool.SELECT && t != Tool.MOVE) project.sel = null }
         }
     }
 }
@@ -811,6 +830,8 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
                             Tool.DECO -> p.addDeco(w.x, w.y)
                             Tool.DOOR -> if (!p.addOpening(w.x, w.y, OType.DOOR)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
                             Tool.WINDOW -> if (!p.addOpening(w.x, w.y, OType.WINDOW)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
+                            Tool.STAIR -> p.addStair(w.x, w.y, false)
+                            Tool.ENTRY -> p.addStair(w.x, w.y, true)
                             else -> p.erase(w.x, w.y)
                         }
                     }
@@ -833,6 +854,10 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
                     "Longueur %.2f m × Largeur %.2f m  ·  Épaisseur %d cm  ·  %.1f m²".format(bw, bd, (sl.t * 100).roundToInt(), polyArea(sl.pts))
                 }
                 is Sel.D -> p.decos.firstOrNull { it.id == ss.id }?.let { "Largeur %.2f m  ·  Profondeur %.2f m  ·  Hauteur %.2f m".format(it.w, it.d, it.h) }
+                is Sel.T -> p.stairs.firstOrNull { it.id == ss.id }?.let { st ->
+                    if (st.kind.entry) "%s  ·  %d marches  ·  Palier %.2f m".format(st.kind.label, st.steps, st.landing)
+                    else "%s  ·  %d marches  ·  Montée %.2f m".format(st.kind.label, st.steps, st.rise)
+                }
             }
             if (info != null) {
                 Text(
@@ -862,12 +887,12 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
             )
         }
         Column(Modifier.align(Alignment.TopEnd).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(onClick = { zoomBy(1.25f) }) { Text("+") }
-            OutlinedButton(onClick = { zoomBy(0.8f) }) { Text("−") }
-            OutlinedButton(onClick = {
+            RoundIcon(Ico.ZOOM_IN) { zoomBy(1.25f) }
+            RoundIcon(Ico.ZOOM_OUT) { zoomBy(0.8f) }
+            RoundIcon(Ico.FIT) {
                 val (s, ox, oy) = Render.fitPlan(p, vs.width.toFloat(), vs.height.toFloat())
                 scale = s.coerceIn(15f, 300f); off = Offset(ox, oy)
-            }) { Text("⌖") }
+            }
         }
     }
 }
