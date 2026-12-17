@@ -22,7 +22,7 @@ data class Stair(
     val id: Long, val kind: StairKind, val x: Float, val y: Float, val rot: Float = 0f,
     val w: Float = 1.0f, val steps: Int = 15, val tread: Float = 0.27f, val rise: Float = 2.8f,
     val landing: Float = 0.9f, val mirror: Boolean = false, val rail: Boolean = true,
-    val mat: Mat = Mat.BETON, val tint: Int = -1
+    val mat: Mat = Mat.BETON, val tint: Int = -1, val lv: Int = 0
 )
 
 fun stairDefaults(kind: StairKind): Stair = when (kind) {

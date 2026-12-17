@@ -71,6 +71,7 @@ class ToolDef(val tool: Tool, val ico: Ico, val cap: String)
 val TOOL_GROUPS: List<List<ToolDef>> = listOf(
     listOf(ToolDef(Tool.SELECT, Ico.SELECT, "Choisir"), ToolDef(Tool.MOVE, Ico.MOVE, "Déplacer"),
         ToolDef(Tool.PAN, Ico.PAN, "Vue"), ToolDef(Tool.ERASE, Ico.ERASE, "Gomme")),
+    listOf(ToolDef(Tool.DUPLICATE, Ico.COPY, "Dupliquer"), ToolDef(Tool.MEASURE, Ico.RULER, "Mètre")),
     listOf(ToolDef(Tool.WALL, Ico.WALL, "Mur"), ToolDef(Tool.COLUMN, Ico.COLUMN, "Poteau"), ToolDef(Tool.SLAB, Ico.SLAB, "Dalle")),
     listOf(ToolDef(Tool.DOOR, Ico.DOOR, "Porte"), ToolDef(Tool.WINDOW, Ico.WINDOW, "Fenêtre")),
     listOf(ToolDef(Tool.STAIR, Ico.STAIR, "Escalier"), ToolDef(Tool.ENTRY, Ico.ENTRY, "Marches")),

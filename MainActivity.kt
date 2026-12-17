@@ -296,6 +296,7 @@ fun TintRow(sel: Int, onPick: (Int) -> Unit) {
 
 @Composable
 fun WallPanel(w: Wall, p: Project? = null, onChange: (Wall) -> Unit) {
+    var side by remember(w.id) { mutableStateOf(2) }
     Text("Catégorie de mur", fontSize = 12.sp)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         WallCat.values().forEach { c ->
@@ -303,7 +304,15 @@ fun WallPanel(w: Wall, p: Project? = null, onChange: (Wall) -> Unit) {
         }
     }
     if (p != null && w.len > 0.01f) {
-        LabeledSlider("Longueur", w.len, 0.3f..30f, { "%.2f m".format(it) }) { p.setWallLength(w.id, it) }
+        val (n1, n2, aFirst) = p.sideNames(w)
+        val s1 = if (aFirst) 1 else 0; val s2 = if (aFirst) 0 else 1
+        Text("Allonger ou raccourcir le mur du côté", fontSize = 12.sp)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Chip(n1, side == s1) { side = s1 }
+            Chip(n2, side == s2) { side = s2 }
+            Chip("Des deux côtés", side == 2) { side = 2 }
+        }
+        LabeledSlider("Longueur", w.len, 0.3f..30f, { "%.2f m".format(it) }) { p.setWallLength(w.id, it, side) }
         LabeledSlider("Angle du mur", p.wallAngle(w), 0f..360f, { "${it.roundToInt()}°" }) { p.setWallAngle(w.id, it) }
         for (cn in p.cornerAngles(w)) {
             LabeledSlider(if (cn.atEnd) "Angle coin fin" else "Angle coin début", cn.angle, 10f..170f, { "${it.roundToInt()}°" }) { p.setCornerAngle(w.id, cn.atEnd, it) }
@@ -452,6 +461,77 @@ fun DecoPanel(d: Deco, p: Project, onChange: (Deco) -> Unit) {
 }
 
 @Composable
+fun DuplicatePanel(p: Project) {
+    val ctx = LocalContext.current
+    var dist by remember { mutableStateOf("1") }
+    var nb by remember { mutableStateOf("1") }
+    fun num(t: String, d: Float) = t.replace(',', '.').toFloatOrNull() ?: d
+    fun go(dx: Float, dy: Float) {
+        val d = num(dist, 1f).coerceAtLeast(0f)
+        Toast.makeText(ctx, p.duplicateSelection(dx * d, dy * d, num(nb, 1f).roundToInt()), Toast.LENGTH_SHORT).show()
+    }
+    Text(
+        if (p.multi.isEmpty()) "Touchez les éléments à copier (plusieurs possible), puis choisissez la direction de la copie."
+        else "${p.multi.size} élément(s) à copier. Les portes et fenêtres sont copiées avec leur mur.",
+        fontSize = 13.sp
+    )
+    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Distance", fontSize = 12.sp); NumBox(dist) { dist = it }; Text("m", fontSize = 13.sp)
+        Spacer(Modifier.width(8.dp))
+        Text("Nombre de copies", fontSize = 12.sp); NumBox(nb) { nb = it }
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("← Gauche", true) { go(-1f, 0f) }
+        Chip("→ Droite", true) { go(1f, 0f) }
+        Chip("↑ Haut", true) { go(0f, -1f) }
+        Chip("↓ Bas", true) { go(0f, 1f) }
+        Chip("Tout choisir", false) { p.selectAll() }
+        Chip("Aucun", false) { p.toggleSel(null) }
+    }
+    Text("Copier vers un autre niveau (sans sélection : tout ce niveau)", fontSize = 12.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (k in p.lvMin..p.lvMax) if (k != p.level) Chip(levelName(k), false) {
+            Toast.makeText(ctx, p.copyToLevel(k), Toast.LENGTH_LONG).show()
+        }
+    }
+}
+
+@Composable
+fun MeasurePanel(p: Project) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("Mètre automatique", p.measureMode == 0) { p.measureMode = 0; p.clearMeasures() }
+        Chip("Entre 2 points", p.measureMode == 1) { p.measureMode = 1; p.clearMeasures() }
+        Chip("Effacer les mesures", false) { p.clearMeasures() }
+    }
+    Text(
+        if (p.measureMode == 0) "Touchez l'intérieur d'une pièce : largeur et longueur. Touchez un mur : sa longueur, ses faces intérieure et extérieure, son épaisseur."
+        else "Touchez le point de départ, puis le point d'arrivée : distance, mesure horizontale et mesure verticale.",
+        fontSize = 12.sp
+    )
+}
+
+@Composable
+fun LevelBar(p: Project) {
+    val ctx = LocalContext.current
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            IconGlyph(Ico.LEVELS, 24.dp, Color(0xFF0D2A6B))
+            for (k in p.lvMin..p.lvMax) {
+                val n = p.levelCount(k)
+                Chip(levelName(k) + (if (n > 0) " ($n)" else ""), p.level == k) { p.selectLevel(k) }
+            }
+            Chip("+ Étage", false) { Toast.makeText(ctx, p.addLevelUp(), Toast.LENGTH_SHORT).show() }
+            Chip("+ Sous-sol", false) { Toast.makeText(ctx, p.addLevelDown(), Toast.LENGTH_SHORT).show() }
+            if (p.canRemoveLevel(p.level)) Chip("Retirer ce niveau", false) { Toast.makeText(ctx, p.removeLevel(p.level), Toast.LENGTH_SHORT).show() }
+        }
+        Text(
+            "Vous dessinez au niveau : " + levelName(p.level) + (if (p.level > p.lvMin) "  ·  le niveau du dessous apparaît en gris" else ""),
+            fontSize = 11.sp, color = Color.Gray
+        )
+    }
+}
+
+@Composable
 fun FormeRow(sel: Forme, options: List<Forme>, onPick: (Forme) -> Unit) {
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         options.forEach { f -> Chip(f.label, sel == f) { onPick(f) } }
@@ -475,6 +555,8 @@ fun MultiPanel(p: Project) {
         Text("${p.multi.size} éléments sélectionnés", Modifier.weight(1f), fontSize = 14.sp)
         ToolBtn(Ico.CLOSE, "Aucun", false, Modifier.width(72.dp)) { p.toggleSel(null) }
         Spacer(Modifier.width(6.dp))
+        ToolBtn(Ico.COPY, "Copier", false, Modifier.width(72.dp)) { Toast.makeText(ctx, p.duplicateSelection(0.5f, 0.5f), Toast.LENGTH_SHORT).show() }
+        Spacer(Modifier.width(6.dp))
         ToolBtn(Ico.TRASH, "Tout supprimer", false, Modifier.width(104.dp), Color(0xFFD32F2F)) { p.deleteSel() }
     }
     if (ws.size == 2) {
@@ -482,7 +564,7 @@ fun MultiPanel(p: Project) {
             Toast.makeText(ctx, p.joinWalls(ws[0].id, ws[1].id), Toast.LENGTH_LONG).show()
         }
     } else {
-        Text("Sélectionnez exactement 2 murs pour les joindre (coin ou T).", fontSize = 12.sp)
+        Text("Sélectionnez exactement 2 murs pour les joindre (coin, T ou croisement).", fontSize = 12.sp)
     }
     if (ws.isNotEmpty()) {
         Text("Modifier les ${ws.size} murs sélectionnés", fontSize = 13.sp)
@@ -498,16 +580,23 @@ fun MultiPanel(p: Project) {
 @Composable
 fun PropsPanel(p: Project, tool: Tool, forme: Forme, onForme: (Forme) -> Unit) {
     val sel = p.sel
-    if (sel == null && tool !in listOf(Tool.SELECT, Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.DECO, Tool.COLUMN, Tool.DOOR, Tool.WINDOW, Tool.STAIR, Tool.ENTRY)) return
+    if (sel == null && tool !in listOf(Tool.SELECT, Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.DECO, Tool.COLUMN, Tool.DOOR, Tool.WINDOW, Tool.STAIR, Tool.ENTRY, Tool.DUPLICATE, Tool.MEASURE)) return
+    val ctxP = LocalContext.current
     @Composable fun header(title: String, deletable: Boolean) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), fontSize = 14.sp)
+            if (deletable) ToolBtn(Ico.COPY, "Copier", false, Modifier.width(72.dp)) {
+                Toast.makeText(ctxP, p.duplicateSelection(0.5f, 0.5f), Toast.LENGTH_SHORT).show()
+            }
+            if (deletable) Spacer(Modifier.width(6.dp))
             if (deletable) ToolBtn(Ico.TRASH, "Supprimer", false, Modifier.width(84.dp), Color(0xFFD32F2F)) { p.deleteSel() }
         }
     }
     Column(Modifier.fillMaxWidth().heightIn(max = 230.dp).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp)) {
         if (tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE) AddSubRow(p)
         when {
+            tool == Tool.DUPLICATE -> { header("Dupliquer : copier des éléments", false); DuplicatePanel(p) }
+            tool == Tool.MEASURE -> { header("Mètre : mesurer sur le plan", false); MeasurePanel(p) }
             p.multi.size >= 2 -> MultiPanel(p)
             sel is Sel.W -> p.walls.firstOrNull { it.id == sel.id }?.let { wl ->
                 header("Mur sélectionné", true); WallPanel(wl, p) { n -> p.updateWall(n) }
@@ -690,13 +779,33 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
         }
         Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(Ico.PLAN2D to "Plan 2D", Ico.CUBE to "Vue 3D", Ico.FACADE to "Façades", Ico.ROOF to "Toit", Ico.IMAGE to "Image").forEachIndexed { i, t ->
-                ToolBtn(t.first, t.second, tab == i, Modifier.weight(1f)) { tab = i; project.sel = null }
+                ToolBtn(t.first, t.second, tab == i, Modifier.weight(1f)) { tab = i; project.sel = null; project.healJunctions() }
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
-                0 -> PlanEditor(project, tool, forme)
+                0 -> Column(Modifier.fillMaxSize()) {
+                    LevelBar(project)
+                    Box(Modifier.weight(1f).fillMaxWidth()) { PlanEditor(project, tool, forme) }
+                }
                 1 -> Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Style de la maison", Modifier.weight(1f))
+                        HouseStyle.values().forEach { st ->
+                            Chip(st.label, project.style == st) { project.style = st; Store.save(ctx, projName, project) }
+                        }
+                    }
+                    val usedLv = (project.lvMin..project.lvMax).filter { project.levelCount(it) > 0 }
+                    if (usedLv.size > 1) {
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Afficher jusqu'à", fontSize = 13.sp)
+                            Chip("Tous les niveaux", project.viewTo >= 99) { project.viewTo = 99 }
+                            usedLv.forEach { k -> Chip(levelName(k), project.viewTo == k) { project.viewTo = k } }
+                        }
+                        Box(Modifier.padding(horizontal = 12.dp)) {
+                            LabeledSlider("Hauteur d'étage", project.floorH, 2.4f..4.5f, { "%.2f m".format(it) }) { project.floorH = it }
+                        }
+                    }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Toit", Modifier.weight(1f))
                         Switch(checked = project.roof.enabled, onCheckedChange = { project.roof = project.roof.copy(enabled = it) })
@@ -721,7 +830,11 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
         }
         if (tab == 0) {
             PropsPanel(project, tool, forme, onForme)
-            ToolRail(tool) { t -> tool = t; if (t != Tool.SELECT && t != Tool.MOVE) project.sel = null }
+            ToolRail(tool) { t ->
+                tool = t
+                if (t != Tool.SELECT && t != Tool.MOVE && t != Tool.DUPLICATE) project.sel = null
+                if (t != Tool.MEASURE) project.clearMeasures()
+            }
         }
     }
 }
@@ -814,18 +927,19 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
                         onDragCancel = { draft = emptyList(); draftPts = emptyList(); square = false }
                     )
                     Tool.MOVE -> detectDragGestures(
-                        onDragStart = { o -> val w = toW(o); moving = p.moveBegin(w.x, w.y) },
+                        onDragStart = { o -> val w = toW(o); moving = p.moveBegin(w.x, w.y, maxOf(0.3f, 26.dp.toPx() / scale)) },
                         onDrag = { ch, drag ->
                             ch.consume()
                             if (moving) { val w = toW(ch.position); p.moveTo(w.x, w.y) } else off = off + drag
                         },
-                        onDragEnd = { moving = false },
-                        onDragCancel = { moving = false }
+                        onDragEnd = { if (moving) p.moveFinish(); moving = false },
+                        onDragCancel = { if (moving) p.moveFinish(); moving = false }
                     )
                     else -> detectTapGestures { o ->
                         val w = toW(o)
                         when (tool) {
-                            Tool.SELECT -> p.toggleSel(p.pick(w.x, w.y))
+                            Tool.SELECT, Tool.DUPLICATE -> p.toggleSel(p.pick(w.x, w.y))
+                            Tool.MEASURE -> p.measureTap(w.x, w.y)
                             Tool.COLUMN -> p.addColumn(w.x, w.y)
                             Tool.DECO -> p.addDeco(w.x, w.y)
                             Tool.DOOR -> if (!p.addOpening(w.x, w.y, OType.DOOR)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
@@ -862,10 +976,17 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
             if (info != null) {
                 Text(
                     "📏 " + info, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+                    modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 64.dp)
                         .background(Color(0xDD2E7D32), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
+        }
+        if (tool == Tool.MEASURE && p.measureInfo.isNotEmpty()) {
+            Text(
+                "📏 " + p.measureInfo, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 64.dp)
+                    .background(Color(0xDDD81B60), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp)
+            )
         }
         if (draftPts.size >= 2 && (tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE)) {
             val bw = draftPts.maxOf { it.first } - draftPts.minOf { it.first }

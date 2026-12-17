@@ -49,18 +49,37 @@ object PlanBuilder {
         return if (len > 1f) lengthM / len else defaultScale(scan)
     }
 
-    /** Échelle de départ : les portes mesurent en général 0,90 m ; à défaut, les murs 15 cm. */
+    private fun median(v: MutableList<Float>): Float { v.sort(); return v[v.size / 2] }
+
+    /**
+     * Mesure choisie automatiquement quand rien n'est indiqué : on s'appuie sur ce qui a une taille
+     * courante dans une maison (portes ≈ 0,80 m, fenêtres ≈ 1,20 m, murs ≈ 15 cm), puis on garde
+     * une maison de taille plausible. La personne ajuste ensuite les mesures elle-même.
+     */
     fun defaultScale(scan: PlanScan): Float {
-        val gaps = ArrayList<Float>()
-        for (o in scan.openings) if (!o.window) gaps.add(o.to - o.from)
-        val byWall = 0.15f / scan.thick
-        if (gaps.size >= 3) {
-            gaps.sort()
-            val s = 0.9f / gaps[gaps.size / 2]
-            val tm = scan.thick * s
-            if (tm in 0.08f..0.35f) return s
+        val doors = ArrayList<Float>()
+        val wins = ArrayList<Float>()
+        for (o in scan.openings) { val g = o.to - o.from; if (g > 4f) { if (o.window) wins.add(g) else doors.add(g) } }
+        val logs = ArrayList<Double>(); val weights = ArrayList<Double>()
+        if (doors.size >= 2) { logs.add(Math.log((0.80f / median(doors)).toDouble())); weights.add(2.0) }
+        if (wins.size >= 2) { logs.add(Math.log((1.20f / median(wins)).toDouble())); weights.add(1.0) }
+        if (logs.isEmpty() && scan.thick > 1f) { logs.add(Math.log((0.15f / scan.thick).toDouble())); weights.add(1.0) }
+        var s = if (logs.isEmpty()) 0.012f else {
+            var sum = 0.0; var ws = 0.0
+            for (i in logs.indices) { sum += logs[i] * weights[i]; ws += weights[i] }
+            Math.exp(sum / ws).toFloat()
         }
-        return byWall
+        // une maison fait en général entre 5 et 18 m sur son grand côté
+        val sz = sizePx(scan)
+        val longest = max(sz[0], sz[1])
+        if (longest > 1f) {
+            val m = longest * s
+            if (m < 5f) s = 5f / longest else if (m > 18f) s = 18f / longest
+            // largeur arrondie au demi-mètre : la mesure affichée paraît choisie, pas bricolée
+            val wide = max(1f, (sz[0] * s * 2f).roundToInt() / 2f)
+            if (sz[0] > 1f) s = wide / sz[0]
+        }
+        return s
     }
 
     /** Longueur d'un mur en pixels, de bout en bout. */

@@ -139,24 +139,35 @@ fun ImageTab(project: Project, projName: String, onBuilt: () -> Unit) {
                     val sz = PlanBuilder.sizePx(sc)
                     widthTxt = "%.1f".format(sz[0] * PlanBuilder.defaultScale(sc))
                     wallIdx = -1; wallTxt = ""
+                    mode = 0
                     withItems = sc.items.isNotEmpty()
                 }
             }
         }.start()
     }
 
-    fun currentScale(sc: PlanScan): Float? {
-        if (mode == 0) {
+    /** Échelle à utiliser : jamais bloquante. Sans mesure exploitable, la mesure automatique prend le relais. */
+    fun currentScale(sc: PlanScan): Float {
+        if (mode == 1) {
             val v = widthTxt.replace(',', '.').toFloatOrNull()
-            return if (v == null || v < 1f || v > 80f) null else PlanBuilder.scaleForWidth(sc, v)
+            if (v != null && v >= 1f && v <= 80f) return PlanBuilder.scaleForWidth(sc, v)
+        } else if (mode == 2) {
+            val v = wallTxt.replace(',', '.').toFloatOrNull()
+            if (wallIdx >= 0 && v != null && v >= 0.5f && v <= 80f) return PlanBuilder.scaleForWall(sc, wallIdx, v)
         }
-        val v = wallTxt.replace(',', '.').toFloatOrNull()
-        return if (wallIdx < 0 || v == null || v < 0.5f || v > 80f) null else PlanBuilder.scaleForWall(sc, wallIdx, v)
+        return PlanBuilder.defaultScale(sc)
+    }
+
+    /** Vrai quand la mesure vient de l'application et non de la personne. */
+    fun isAutoScale(): Boolean {
+        if (mode == 1) { val v = widthTxt.replace(',', '.').toFloatOrNull(); return !(v != null && v >= 1f && v <= 80f) }
+        if (mode == 2) { val v = wallTxt.replace(',', '.').toFloatOrNull(); return !(wallIdx >= 0 && v != null && v >= 0.5f && v <= 80f) }
+        return true
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            "Ajoutez une image de votre plan (dessin ou capture d'écran). L'application repère les murs, les portes, les fenêtres, les poteaux et les meubles, puis dessine la maison pour vous.",
+            "Ajoutez une image de votre plan (dessin à la main, photo ou capture d'écran). L'application repère les murs, les portes, les fenêtres, les poteaux et les meubles, puis dessine la maison pour vous. Si les mesures ne se lisent pas, elle choisit elle-même une mesure par défaut : vous pourrez la modifier ensuite.",
             fontSize = 13.sp, color = Color(0xFF455A64)
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -195,7 +206,7 @@ fun ImageTab(project: Project, projName: String, onBuilt: () -> Unit) {
                     .onSizeChanged { box = it }
                     .pointerInput(sc, mode) {
                         detectTapGestures { o ->
-                            if (sc != null && mode == 1 && box.width > 0) {
+                            if (sc != null && mode == 2 && box.width > 0) {
                                 val ft = fitInto(box.width.toFloat(), box.height.toFloat(), shown.width.toFloat(), shown.height.toFloat())
                                 val i = nearestScanWall(sc, (o.x - ft[1]) / ft[0], (o.y - ft[2]) / ft[0])
                                 if (i >= 0) {
@@ -265,18 +276,19 @@ fun ImageTab(project: Project, projName: String, onBuilt: () -> Unit) {
                 "Bleu : murs  ·  Orange : portes  ·  Turquoise : fenêtres  ·  Rouge : poteaux  ·  Vert : meubles",
                 fontSize = 11.sp, color = Color(0xFF455A64)
             )
-            Text("Donnez maintenant une dimension réelle pour mettre le plan à l'échelle :", fontSize = 13.sp)
+            Text("Mesure du plan", fontSize = 13.sp, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Chip("Largeur totale", mode == 0) { mode = 0 }
-                Chip("Un mur précis", mode == 1) { mode = 1 }
+                Chip("Automatique", mode == 0) { mode = 0 }
+                Chip("Largeur", mode == 1) { mode = 1 }
+                Chip("Un mur", mode == 2) { mode = 2 }
             }
-            if (mode == 0) {
+            if (mode == 1) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Largeur de la maison", fontSize = 13.sp)
                     NumBox(widthTxt) { widthTxt = it }
                     Text("m", fontSize = 13.sp)
                 }
-            } else {
+            } else if (mode == 2) {
                 if (wallIdx < 0) {
                     Text("Touchez un mur sur l'image, puis indiquez sa longueur réelle.", fontSize = 13.sp, color = Color(0xFFE65100))
                 } else {
@@ -288,10 +300,13 @@ fun ImageTab(project: Project, projName: String, onBuilt: () -> Unit) {
                 }
             }
             val scale = currentScale(sc)
-            if (scale != null) {
-                val sz = PlanBuilder.sizePx(sc)
-                Text("La maison fera environ %.1f m sur %.1f m.".format(sz[0] * scale, sz[1] * scale), fontSize = 13.sp, color = Color(0xFF2E7D32))
-            }
+            val szp = PlanBuilder.sizePx(sc)
+            val auto = isAutoScale()
+            Text(
+                (if (auto) "Mesure choisie automatiquement : la maison fera environ %.1f m sur %.1f m. Vous pourrez modifier les mesures après la construction."
+                 else "La maison fera environ %.1f m sur %.1f m.").format(szp[0] * scale, szp[1] * scale),
+                fontSize = 13.sp, color = if (auto) Color(0xFF1565C0) else Color(0xFF2E7D32)
+            )
             if (sc.items.isNotEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Placer aussi les meubles", Modifier.weight(1f), fontSize = 14.sp)
@@ -301,16 +316,12 @@ fun ImageTab(project: Project, projName: String, onBuilt: () -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ToolBtn(Ico.CHECK, "Construire le plan", true, Modifier.width(130.dp), Color(0xFF2E7D32)) {
                     val k = currentScale(sc)
-                    if (k == null) {
-                        Toast.makeText(ctx, if (mode == 0) "Indiquez la largeur de la maison" else "Touchez un mur et indiquez sa longueur", Toast.LENGTH_LONG).show()
-                    } else {
-                        val base = project.freeOrigin()
-                        val built = PlanBuilder.build(sc, k, base.first, base.second, withItems && sc.items.isNotEmpty())
-                        val msg = project.addBuilt(built)
-                        Store.save(ctx, projName, project)
-                        Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
-                        onBuilt()
-                    }
+                    val base = project.freeOrigin()
+                    val built = PlanBuilder.build(sc, k, base.first, base.second, withItems && sc.items.isNotEmpty())
+                    val msg = project.addBuilt(built)
+                    Store.save(ctx, projName, project)
+                    Toast.makeText(ctx, if (isAutoScale()) msg + ". Touchez un mur pour modifier ses mesures." else msg, Toast.LENGTH_LONG).show()
+                    onBuilt()
                 }
                 ToolBtn(Ico.CLOSE, "Recommencer", false, Modifier.width(100.dp)) { scanned = null; failed = false; wallIdx = -1 }
             }

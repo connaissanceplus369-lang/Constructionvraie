@@ -10,7 +10,7 @@ import android.graphics.RectF
 enum class Ico {
     SELECT, MOVE, PAN, ERASE, WALL, COLUMN, SLAB, DOOR, WINDOW, STAIR, ENTRY, SURFACE, DECO,
     IMAGE, UNDO, TRASH, SAVE, EXPORT, FOLDER, PLAN2D, CUBE, FACADE, ROOF,
-    ZOOM_IN, ZOOM_OUT, FIT, PLUS, MINUS, CHECK, SCAN, FLIP, COPY, CLOSE
+    ZOOM_IN, ZOOM_OUT, FIT, PLUS, MINUS, CHECK, SCAN, FLIP, COPY, CLOSE, LEVELS, RULER
 }
 
 object Icons {
@@ -174,6 +174,15 @@ object Icons {
             }
             Ico.COPY -> { rect(8f, 8f, 20f, 20f, true, 1.5f); poly(false, false, 16f, 8f, 16f, 4f, 4f, 4f, 4f, 16f, 8f, 16f) }
             Ico.CLOSE -> { line(6f, 6f, 18f, 18f); line(18f, 6f, 6f, 18f) }
+            Ico.LEVELS -> {
+                poly(true, true, 12f, 3f, 21f, 7.5f, 12f, 12f, 3f, 7.5f)
+                poly(false, false, 3f, 12f, 12f, 16.5f, 21f, 12f); poly(false, false, 3f, 16.5f, 12f, 21f, 21f, 16.5f)
+            }
+            Ico.RULER -> {
+                poly(true, true, 3f, 15f, 15f, 3f, 21f, 9f, 9f, 21f)
+                line(6f, 12f, 7.8f, 13.8f); line(9f, 9f, 10.8f, 10.8f); line(12f, 6f, 13.8f, 7.8f)
+                line(6f, 18f, 7.8f, 16.2f); line(10f, 18f, 11.4f, 16.6f)
+            }
         }
     }
 }

@@ -12,13 +12,17 @@ enum class OType { DOOR, WINDOW }
 enum class OShape(val label: String) { RECT("Rectangulaire"), ARCH("Cintrée (voûtée)"), ROUND("Ronde") }
 enum class Tool(val label: String) {
     SELECT("Sélection"), MOVE("Déplacer"), PAN("Vue"), WALL("Mur"), SLAB("Dalle"), SURFACE("Gazon/Tapis"),
-    COLUMN("Poteau"), DOOR("Porte"), WINDOW("Fenêtre"), STAIR("Escalier"), ENTRY("Marches"), DECO("Déco"), ERASE("Gomme")
+    COLUMN("Poteau"), DOOR("Porte"), WINDOW("Fenêtre"), STAIR("Escalier"), ENTRY("Marches"), DECO("Déco"), ERASE("Gomme"),
+    DUPLICATE("Dupliquer"), MEASURE("Mètre")
 }
 enum class Forme(val label: String) {
     LINE("Ligne libre"), RECT("Rectangle"), SQUARE("Carré"), TRIANGLE("Triangle"), RHOMBUS("Losange"),
     PENTAGON("Pentagone"), HEXAGON("Hexagone"), CIRCLE("Cercle"), L("Forme en L")
 }
 enum class RoofType(val label: String) { FLAT("Terrasse"), SHED("1 pente"), GABLE("2 pentes"), HIP("4 pentes") }
+
+/** Style d'affichage de la maison en 3D : « Moderne » = murs blancs, bandeaux gris, menuiseries noires, portes en bois sombre. */
+enum class HouseStyle(val label: String) { CLASSIC("Classique"), MODERN("Moderne") }
 
 /** tileM = taille réelle (m) d'une tuile de texture. */
 enum class Mat(val label: String, val base: Int, val tileM: Float) {
@@ -99,7 +103,7 @@ enum class DecoType(val label: String, val icon: String, val cat: DecoCat, val w
     LAMP("Lampadaire", "💡", DecoCat.EXT, 0.3f, 0.3f, 2.0f, true)
 }
 
-data class Deco(val id: Long, val type: DecoType, val x: Float, val y: Float, val w: Float, val d: Float, val h: Float, val rot: Float = 0f, val tint: Int = -1)
+data class Deco(val id: Long, val type: DecoType, val x: Float, val y: Float, val w: Float, val d: Float, val h: Float, val rot: Float = 0f, val tint: Int = -1, val lv: Int = 0)
 val TINTS = listOf(0xFFFFFFFF, 0xFFF5E6C8, 0xFFE3C9A0, 0xFFD9A441, 0xFFC46B5A, 0xFFA9BFA0, 0xFFB8D0E6, 0xFF9E9E9E, 0xFF4A4F55).map { it.toInt() }
 
 /** Catégories de mur : préréglages (épaisseur, hauteur, matériau, chaînage haut). */
@@ -118,7 +122,7 @@ data class Wall(
     val h: Float = 2.5f, val t: Float = 0.2f, val mat: Mat = Mat.ENDUIT, val tint: Int = -1,
     val chainH: Float = 0f, val chainMat: Mat = Mat.BETON,
     val cat: WallCat = WallCat.PORTEUR, val chainBotH: Float = 0f, val chainExtra: Float = 0.03f,
-    val chainRound: Boolean = false
+    val chainRound: Boolean = false, val lv: Int = 0
 ) { val len: Float get() = hypot(bx - ax, by - ay) }
 
 data class Opening(
@@ -127,10 +131,10 @@ data class Opening(
     val flipSide: Boolean = false, val flipHinge: Boolean = false
 )
 
-data class Poteau(val id: Long, val x: Float, val y: Float, val size: Float = 0.3f, val depth: Float = 0.3f, val round: Boolean = false, val h: Float = 2.5f, val mat: Mat = Mat.BETON, val tint: Int = -1)
+data class Poteau(val id: Long, val x: Float, val y: Float, val size: Float = 0.3f, val depth: Float = 0.3f, val round: Boolean = false, val h: Float = 2.5f, val mat: Mat = Mat.BETON, val tint: Int = -1, val lv: Int = 0)
 
 /** Dalle : polygone (points en m), niveau bas z, épaisseur t. */
-data class Slab(val id: Long, val pts: List<Pair<Float, Float>>, val z: Float = 0f, val t: Float = 0.15f, val mat: Mat = Mat.BETON, val tint: Int = -1, val name: String = "Dalle")
+data class Slab(val id: Long, val pts: List<Pair<Float, Float>>, val z: Float = 0f, val t: Float = 0.15f, val mat: Mat = Mat.BETON, val tint: Int = -1, val name: String = "Dalle", val lv: Int = 0)
 
 data class Roof(
     val enabled: Boolean = false, val type: RoofType = RoofType.GABLE, val ridgeX: Boolean = true,
@@ -186,6 +190,20 @@ fun polyArea(pts: List<Pair<Float, Float>>): Float {
     return abs(a) / 2
 }
 
+/** Nom d'un niveau du bâtiment : 0 = rez-de-chaussée, négatif = sous-sol, positif = étage. */
+fun levelName(k: Int): String = when {
+    k < -1 -> "Sous-sol ${-k}"
+    k == -1 -> "Sous-sol"
+    k == 0 -> "Rez-de-chaussée"
+    else -> "Étage $k"
+}
+
+/** Trait de cote affiché sur le plan par l'outil Mètre. */
+class MLine(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val label: String)
+
+/** Zone centrale d'un nœud où se rejoignent plusieurs murs (3 ou plus) : à remplir pour que la jonction soit pleine. */
+class NodeCap(val lv: Int, val pts: List<Pair<Float, Float>>, val top: Float, val wall: Wall)
+
 private class Snap(val walls: List<Wall>, val openings: List<Opening>, val columns: List<Poteau>, val slabs: List<Slab>, val decos: List<Deco>, val stairs: List<Stair>)
 
 class Project {
@@ -200,11 +218,26 @@ class Project {
     var tplSurf by mutableStateOf(Slab(0, emptyList(), z = 0f, t = 0.04f, mat = Mat.GAZON, name = "Gazon"))
     var tplDeco by mutableStateOf(DecoType.SOFA)
     var roof by mutableStateOf(Roof())
+    var style by mutableStateOf(HouseStyle.MODERN)
     var multi by mutableStateOf<List<Sel>>(emptyList())
     var sel: Sel?
         get() = multi.lastOrNull()
         set(v) { multi = if (v == null) emptyList() else listOf(v) }
     var squareOn by mutableStateOf(true)
+
+    // ---- niveaux du bâtiment
+    var level by mutableStateOf(0)
+    var lvMin by mutableStateOf(-1)
+    var lvMax by mutableStateOf(1)
+    var floorH by mutableStateOf(3.0f)
+    /** Vue 3D : affiche les niveaux jusqu'à celui-ci (99 = tous). */
+    var viewTo by mutableStateOf(99)
+
+    // ---- outil Mètre (mesures affichées sur le plan, non enregistrées)
+    var measures by mutableStateOf<List<MLine>>(emptyList())
+    var measureInfo by mutableStateOf("")
+    var measureMode by mutableStateOf(0)
+    private var measurePt: Pair<Float, Float>? = null
 
     /** Ajoute / retire un élément de la sélection (null = tout désélectionner). */
     fun toggleSel(s: Sel?) {
@@ -216,7 +249,9 @@ class Project {
     }
 
     fun selectAll() {
-        multi = walls.map { Sel.W(it.id) } + columns.map { Sel.C(it.id) } + slabs.map { Sel.S(it.id) } + decos.map { Sel.D(it.id) } + stairs.map { Sel.T(it.id) }
+        multi = walls.filter { it.lv == level }.map { Sel.W(it.id) } + columns.filter { it.lv == level }.map { Sel.C(it.id) } +
+            slabs.filter { it.lv == level }.map { Sel.S(it.id) } + decos.filter { it.lv == level }.map { Sel.D(it.id) } +
+            stairs.filter { it.lv == level }.map { Sel.T(it.id) }
     }
     var tplWall by mutableStateOf(Wall(0, 0f, 0f, 0f, 0f))
     var tplCol by mutableStateOf(Poteau(0, 0f, 0f))
@@ -242,25 +277,29 @@ class Project {
         sel = null
     }
 
-    fun addWall(w: Wall) { snapshot(); val id = nextId++; walls.add(w.copy(id = id)); sel = Sel.W(id) }
+    fun addWall(w: Wall) {
+        snapshot(); val id = nextId++; walls.add(w.copy(id = id, lv = level))
+        healJunctions(setOf(id), 0.05f); sel = Sel.W(id)
+    }
     fun addWalls(list: List<Wall>) {
-        snapshot(); var first = 0L
-        list.forEachIndexed { i, w -> val id = nextId++; if (i == 0) first = id; walls.add(w.copy(id = id)) }
+        snapshot(); var first = 0L; val ids = HashSet<Long>()
+        list.forEachIndexed { i, w -> val id = nextId++; ids.add(id); if (i == 0) first = id; walls.add(w.copy(id = id, lv = level)) }
+        healJunctions(ids, 0.05f)
         sel = if (list.size == 1) Sel.W(first) else null
     }
-    fun addSlab(pts: List<Pair<Float, Float>>) { snapshot(); val id = nextId++; slabs.add(tplSlab.copy(id = id, pts = pts)); sel = Sel.S(id) }
+    fun addSlab(pts: List<Pair<Float, Float>>) { snapshot(); val id = nextId++; slabs.add(tplSlab.copy(id = id, pts = pts, lv = level)); sel = Sel.S(id) }
     fun addColumn(x: Float, y: Float) {
         val (sx, sy) = snap(x, y); snapshot()
-        val id = nextId++; columns.add(tplCol.copy(id = id, x = sx, y = sy)); sel = Sel.C(id)
+        val id = nextId++; columns.add(tplCol.copy(id = id, x = sx, y = sy, lv = level)); sel = Sel.C(id)
     }
     fun updateWall(w: Wall) { val i = walls.indexOfFirst { it.id == w.id }; if (i >= 0) walls[i] = w }
     fun updateOpening(o: Opening) { val i = openings.indexOfFirst { it.id == o.id }; if (i >= 0) openings[i] = o }
     fun updateColumn(c: Poteau) { val i = columns.indexOfFirst { it.id == c.id }; if (i >= 0) columns[i] = c }
-    fun addSurface(pts: List<Pair<Float, Float>>) { snapshot(); val id = nextId++; slabs.add(tplSurf.copy(id = id, pts = pts)); sel = Sel.S(id) }
+    fun addSurface(pts: List<Pair<Float, Float>>) { snapshot(); val id = nextId++; slabs.add(tplSurf.copy(id = id, pts = pts, lv = level)); sel = Sel.S(id) }
     fun addDeco(x: Float, y: Float) {
         val (sx, sy) = snap(x, y); snapshot()
         val id = nextId++; val t = tplDeco
-        decos.add(Deco(id, t, sx, sy, t.w, t.d, t.h)); sel = Sel.D(id)
+        decos.add(Deco(id, t, sx, sy, t.w, t.d, t.h, lv = level)); sel = Sel.D(id)
     }
     fun updateDeco(d: Deco) { val i = decos.indexOfFirst { it.id == d.id }; if (i >= 0) decos[i] = d }
     fun duplicateDeco(id: Long) {
@@ -296,7 +335,8 @@ class Project {
         }
         snapshot()
         val id = nextId++
-        stairs.add(tpl.copy(id = id, x = cx, y = cy, rot = rot)); sel = Sel.T(id)
+        val rise = if (!entry && tpl.rise == stairDefaults(tpl.kind).rise) floorH else tpl.rise
+        stairs.add(tpl.copy(id = id, x = cx, y = cy, rot = rot, rise = rise, lv = level)); sel = Sel.T(id)
     }
 
     /** Un point libre, à droite de ce qui existe déjà, pour ajouter un plan sans le superposer. */
@@ -314,7 +354,9 @@ class Project {
             val cat = if (w.t <= 0.12f) WallCat.CLOISON else WallCat.PORTEUR
             val id = nextId++; ids.add(id)
             lens.add(hypot(w.bx - w.ax, w.by - w.ay))
-            walls.add(Wall(id, w.ax, w.ay, w.bx, w.by, h = cat.h, t = w.t, mat = cat.mat, chainH = cat.chainH, cat = cat))
+            val modern = style == HouseStyle.MODERN
+            walls.add(Wall(id, w.ax, w.ay, w.bx, w.by, h = cat.h, t = w.t, mat = if (modern) Mat.ENDUIT else cat.mat,
+                chainH = cat.chainH, cat = cat, chainExtra = if (modern) 0.10f else 0.03f, lv = level))
         }
         var nd = 0; var nw = 0
         for (o in b.openings) {
@@ -331,12 +373,17 @@ class Project {
                 openings.add(Opening(id, wid, t, OType.DOOR, o.w, 0f, if (o.w > 1.5f) 2.15f else 2.05f, Mat.BOIS)); nd++
             }
         }
-        for (c in b.columns) columns.add(Poteau(nextId++, c.x, c.y, c.size, c.depth, c.round, 2.8f, Mat.BETON))
+        for (c in b.columns) columns.add(Poteau(nextId++, c.x, c.y, c.size, c.depth, c.round, 2.8f, Mat.BETON, lv = level))
         var nf = 0
         for (d in b.decos) {
             val t = try { DecoType.valueOf(d.type) } catch (e: Exception) { continue }
-            decos.add(Deco(nextId++, t, d.x, d.y, d.w, d.d, t.h, d.rot)); nf++
+            decos.add(Deco(nextId++, t, d.x, d.y, d.w, d.d, t.h, d.rot, lv = level)); nf++
         }
+        // style moderne : le toit prévu par défaut est une terrasse en béton (activable depuis l'onglet « Vue 3D »)
+        if (style == HouseStyle.MODERN && !roof.enabled && roof.type == RoofType.GABLE && roof.mat == Mat.TUILE) {
+            roof = roof.copy(type = RoofType.FLAT, mat = Mat.BETON, overhang = 0.25f, thick = 0.2f)
+        }
+        healJunctions(ids.toSet(), 0.12f)
         multi = emptyList()
         val parts = ArrayList<String>()
         parts.add("${b.walls.size} mur(s)")
@@ -368,6 +415,7 @@ class Project {
 
     fun snap(x: Float, y: Float): Pair<Float, Float> {
         for (w in walls) {
+            if (w.lv != level && w.lv != level - 1) continue
             if (hypot(x - w.ax, y - w.ay) < 0.2f) return w.ax to w.ay
             if (hypot(x - w.bx, y - w.by) < 0.2f) return w.bx to w.by
         }
@@ -378,6 +426,7 @@ class Project {
         var best: Pair<Wall, Float>? = null
         var bd = maxD
         for (w in walls) {
+            if (w.lv != level) continue
             val dx = w.bx - w.ax; val dy = w.by - w.ay
             val l2 = (dx * dx + dy * dy).coerceAtLeast(1e-6f)
             val u = (((x - w.ax) * dx + (y - w.ay) * dy) / l2).coerceIn(0f, 1f)
@@ -387,13 +436,14 @@ class Project {
         return best
     }
 
-    fun nearEndpoint(x: Float, y: Float) = walls.any { hypot(x - it.ax, y - it.ay) < 0.2f || hypot(x - it.bx, y - it.by) < 0.2f }
+    fun nearEndpoint(x: Float, y: Float) = walls.any { it.lv == level && (hypot(x - it.ax, y - it.ay) < 0.2f || hypot(x - it.bx, y - it.by) < 0.2f) }
 
     /** Murs (autres que exceptId) ayant une extrémité en (px,py) ; Boolean = true si c'est leur départ A. */
     fun linkedAt(px: Float, py: Float, exceptId: Long): List<Pair<Wall, Boolean>> {
         val r = ArrayList<Pair<Wall, Boolean>>()
+        val lv0 = walls.firstOrNull { it.id == exceptId }?.lv ?: level
         for (o in walls) {
-            if (o.id == exceptId) continue
+            if (o.id == exceptId || o.lv != lv0) continue
             if (hypot(o.ax - px, o.ay - py) < 0.02f) r.add(o to true)
             else if (hypot(o.bx - px, o.by - py) < 0.02f) r.add(o to false)
         }
@@ -412,62 +462,280 @@ class Project {
         val vx = if (atEnd) w.bx else w.ax; val vy = if (atEnd) w.by else w.ay
         var found: Pair<Wall, Boolean>? = null; var count = 0
         for (o in walls) {
-            if (o.id == w.id) continue
+            if (o.id == w.id || o.lv != w.lv) continue
             if (hypot(o.ax - vx, o.ay - vy) < 0.02f) { count++; found = o to true }
             else if (hypot(o.bx - vx, o.by - vy) < 0.02f) { count++; found = o to false }
         }
         return if (count == 1) found else null
     }
 
-    /** Coupe d'onglet aux coins : [décalage début gauche, début droite, fin gauche, fin droite] le long du mur (m). */
+    // ------------------------------------------------------------------ jonctions de murs
+    private class Arm(val w: Wall, val atEnd: Boolean, val ux: Float, val uy: Float, val hw: Float) { val ang = atan2(uy, ux) }
+
+    /** Géométrie d'un nœud : bras triés par angle ; tl[k] / sr[k] = départ du bord gauche / droit du bras k (m, depuis le nœud). */
+    private class NodeGeo(val arms: List<Arm>, val tl: FloatArray, val sr: FloatArray, val vx: Float, val vy: Float)
+
+    private fun armsAt(vx: Float, vy: Float, lv: Int): List<Arm> {
+        val out = ArrayList<Arm>()
+        for (o in walls) {
+            if (o.lv != lv) continue
+            val l = o.len
+            if (l < 1e-3f) continue
+            if (hypot(o.ax - vx, o.ay - vy) < 0.02f) out.add(Arm(o, false, (o.bx - o.ax) / l, (o.by - o.ay) / l, o.t / 2))
+            else if (hypot(o.bx - vx, o.by - vy) < 0.02f) out.add(Arm(o, true, (o.ax - o.bx) / l, (o.ay - o.by) / l, o.t / 2))
+        }
+        return out
+    }
+
+    private fun nodeGeo(vx: Float, vy: Float, lv: Int): NodeGeo? {
+        val arms = armsAt(vx, vy, lv).sortedBy { it.ang }
+        val n = arms.size
+        if (n < 2) return null
+        val tl = FloatArray(n); val sr = FloatArray(n)
+        for (i in 0 until n) {
+            val j = (i + 1) % n
+            val a = arms[i]; val b = arms[j]
+            val cr = a.ux * b.uy - a.uy * b.ux
+            var t = 0f; var s = 0f
+            if (abs(cr) >= 0.05f) {
+                val rx = -((-a.uy) * a.hw + (-b.uy) * b.hw)
+                val ry = -(a.ux * a.hw + b.ux * b.hw)
+                val det = -cr
+                t = (-rx * b.uy + b.ux * ry) / det
+                s = (a.ux * ry - a.uy * rx) / det
+                val lim = 4 * (a.hw + b.hw)
+                if (abs(t) > lim || abs(s) > lim) { t = 0f; s = 0f }
+            }
+            tl[i] = t; sr[j] = s
+        }
+        return NodeGeo(arms, tl, sr, vx, vy)
+    }
+
+    /** Vrai si le bout du mur ne touche aucun autre mur (bout libre : il faut un chant fermé). */
+    fun endFree(w: Wall, atEnd: Boolean): Boolean {
+        val vx = if (atEnd) w.bx else w.ax; val vy = if (atEnd) w.by else w.ay
+        return armsAt(vx, vy, w.lv).size < 2
+    }
+
+    /** Vrai si, à ce bout, le mur se prolonge tout droit dans un autre mur (mur « hôte » d'un T ou d'un croisement). */
+    fun isThrough(w: Wall, atEnd: Boolean): Boolean {
+        val vx = if (atEnd) w.bx else w.ax; val vy = if (atEnd) w.by else w.ay
+        val g = armsAt(vx, vy, w.lv)
+        if (g.size < 3) return false
+        val me = g.firstOrNull { it.w.id == w.id && it.atEnd == atEnd } ?: return false
+        return g.any { it !== me && it.ux * me.ux + it.uy * me.uy < -0.97f }
+    }
+
+    /**
+     * Coupes aux jonctions : [début gauche, début droite, fin gauche, fin droite] le long du mur (m).
+     * Gère les coins, les T, les croisements et tous les nœuds à plusieurs murs.
+     */
     fun ends(w: Wall): FloatArray {
         val res = floatArrayOf(0f, 0f, 0f, 0f)
-        val l = w.len
-        if (l < 1e-3f) return res
-        val dx = (w.bx - w.ax) / l; val dy = (w.by - w.ay) / l
-        val hw = w.t / 2
+        if (w.len < 1e-3f) return res
         for (end in 0..1) {
             val vx = if (end == 0) w.ax else w.bx; val vy = if (end == 0) w.ay else w.by
-            val nb = endNeighbor(w, end == 1) ?: continue
-            val n = nb.first; val nAtStart = nb.second
-            val ol = n.len
-            if (ol < 1e-3f) continue
-            val ndx = (n.bx - n.ax) / ol; val ndy = (n.by - n.ay) / ol
-            val ux = if (end == 0) dx else -dx; val uy = if (end == 0) dy else -dy
-            val vdx = if (nAtStart) ndx else -ndx; val vdy = if (nAtStart) ndy else -ndy
-            val nwx = -dy; val nwy = dx
-            val nnx = -ndy; val nny = ndx
-            val cr = dx * ndy - dy * ndx
-            if (abs(cr) < 0.05f) continue
-            val hn = n.t / 2
-            val towardW = if (nwx * vdx + nwy * vdy >= 0) 1f else -1f
-            val towardN = if (nnx * ux + nny * uy >= 0) 1f else -1f
-            for (side in 0..1) {
-                val sW = if (side == 0) 1f else -1f
-                val sN = if (sW == towardW) towardN else -towardN
-                val p1x = vx + sW * hw * nwx; val p1y = vy + sW * hw * nwy
-                val p2x = vx + sN * hn * nnx; val p2y = vy + sN * hn * nny
-                val a = ((p2x - p1x) * ndy - (p2y - p1y) * ndx) / cr
-                if (abs(a) > 4 * (hw + hn)) continue
-                res[if (end == 0) side else 2 + side] = a
-            }
+            val g = nodeGeo(vx, vy, w.lv) ?: continue
+            val k = g.arms.indexOfFirst { it.w.id == w.id && it.atEnd == (end == 1) }
+            if (k < 0) continue
+            if (end == 0) { res[0] = g.tl[k]; res[1] = g.sr[k] } else { res[3] = -g.tl[k]; res[2] = -g.sr[k] }
         }
         return res
     }
 
+    /** Pièces fermées d'un niveau (polygones suivant l'axe des murs) : sert à poser les planchers. */
+    fun rooms(lv: Int): List<List<Pair<Float, Float>>> {
+        val nodes = ArrayList<Pair<Float, Float>>()
+        fun nodeOf(x: Float, y: Float): Int {
+            val i = nodes.indexOfFirst { hypot(it.first - x, it.second - y) < 0.02f }
+            if (i >= 0) return i
+            nodes.add(x to y); return nodes.size - 1
+        }
+        val edges = ArrayList<IntArray>()
+        for (w in walls) {
+            if (w.lv != lv || w.len < 1e-3f) continue
+            val a = nodeOf(w.ax, w.ay); val b = nodeOf(w.bx, w.by)
+            if (a != b) edges.add(intArrayOf(a, b))
+        }
+        val nh = edges.size * 2
+        if (nh < 6) return emptyList()
+        fun from(h: Int) = if (h % 2 == 0) edges[h / 2][0] else edges[h / 2][1]
+        fun to(h: Int) = if (h % 2 == 0) edges[h / 2][1] else edges[h / 2][0]
+        fun ang(h: Int): Float { val a = nodes[from(h)]; val b = nodes[to(h)]; return atan2(b.second - a.second, b.first - a.first) }
+        val outs = Array(nodes.size) { ArrayList<Int>() }
+        for (h in 0 until nh) outs[from(h)].add(h)
+        for (l in outs) l.sortBy { ang(it) }
+        val next = IntArray(nh)
+        for (h in 0 until nh) {
+            val l = outs[to(h)]
+            val i = l.indexOf(h xor 1)
+            next[h] = l[(i - 1 + l.size) % l.size]
+        }
+        val seen = BooleanArray(nh)
+        val res = ArrayList<List<Pair<Float, Float>>>()
+        for (h0 in 0 until nh) {
+            if (seen[h0]) continue
+            val pts = ArrayList<Pair<Float, Float>>()
+            var h = h0; var guard = 0
+            while (!seen[h] && guard++ < nh + 2) { seen[h] = true; pts.add(nodes[from(h)]); h = next[h] }
+            if (h != h0 || pts.size < 3) continue
+            var a = 0f
+            for (i in pts.indices) { val j = (i + 1) % pts.size; a += pts[i].first * pts[j].second - pts[j].first * pts[i].second }
+            if (a / 2 > 0.3f) res.add(pts)
+        }
+        return res
+    }
+
+    /** Zones pleines au centre des nœuds de 3 murs ou plus (T, croix) d'un niveau. */
+    fun nodeCaps(lv: Int): List<NodeCap> {
+        val out = ArrayList<NodeCap>()
+        val seen = ArrayList<Pair<Float, Float>>()
+        for (w in walls) {
+            if (w.lv != lv || w.len < 1e-3f) continue
+            for (end in 0..1) {
+                val vx = if (end == 0) w.ax else w.bx; val vy = if (end == 0) w.ay else w.by
+                if (seen.any { hypot(it.first - vx, it.second - vy) < 0.02f }) continue
+                seen.add(vx to vy)
+                val g = nodeGeo(vx, vy, lv) ?: continue
+                val raw = ArrayList<Pair<Float, Float>>()
+                for ((k, a) in g.arms.withIndex()) {
+                    val nx = -a.uy; val ny = a.ux
+                    raw.add((vx - nx * a.hw + a.ux * g.sr[k]) to (vy - ny * a.hw + a.uy * g.sr[k]))
+                    raw.add((vx + nx * a.hw + a.ux * g.tl[k]) to (vy + ny * a.hw + a.uy * g.tl[k]))
+                }
+                val pts = ArrayList<Pair<Float, Float>>()
+                for (q in raw) if (pts.isEmpty() || hypot(q.first - pts.last().first, q.second - pts.last().second) > 1e-3f) pts.add(q)
+                while (pts.size > 1 && hypot(pts.first().first - pts.last().first, pts.first().second - pts.last().second) <= 1e-3f) pts.removeAt(pts.size - 1)
+                if (pts.size < 3 || polyArea(pts) < 1e-3f) continue
+                val top = g.arms.maxByOrNull { it.w.h }!!.w
+                out.add(NodeCap(lv, pts, top.h, top))
+            }
+        }
+        return out
+    }
+
+    /** Coupe un mur en deux au point (px,py) (sur son axe) ; les portes et fenêtres suivent. Retourne l'identifiant du second morceau. */
+    private fun splitWallAt(id: Long, px: Float, py: Float): Long {
+        val w = walls.firstOrNull { it.id == id } ?: return -1L
+        val l = w.len.coerceAtLeast(1e-4f)
+        val d = (((px - w.ax) * (w.bx - w.ax) + (py - w.ay) * (w.by - w.ay)) / l).coerceIn(0.01f, l - 0.01f)
+        val first = w.copy(bx = px, by = py)
+        val second = w.copy(id = nextId++, ax = px, ay = py)
+        updateWall(first); walls.add(second)
+        for (o in openings.toList()) {
+            if (o.wallId != id) continue
+            val pos = o.t * l
+            val onFirst = pos <= d
+            val newLen = (if (onFirst) d else l - d).coerceAtLeast(1e-3f)
+            val half = o.w / 2 / newLen
+            if (half > 0.5f) { openings.remove(o); continue }
+            val nt = (if (onFirst) pos / d else (pos - d) / (l - d)).coerceIn(half, 1 - half)
+            updateOpening(if (onFirst) o.copy(t = nt) else o.copy(wallId = second.id, t = nt))
+        }
+        return second.id
+    }
+
+    /**
+     * Relie les murs d'un même niveau : un bout posé sur un autre mur le coupe en deux (T),
+     * deux murs qui se croisent sont coupés à leur croisement. ids = murs à traiter (null = tous).
+     * Retourne le nombre de jonctions créées.
+     */
+    fun healJunctions(ids: Set<Long>? = null, snap: Float = 0.03f): Int {
+        var n = 0
+        var guard = 0
+        while (guard++ < 300) { if (!healOnce(ids, snap)) break; n++ }
+        return n
+    }
+
+    private fun healOnce(ids: Set<Long>?, snap: Float): Boolean {
+        val list = walls.toList()
+        for (a in list) {
+            if (ids != null && a.id !in ids) continue
+            val al = a.len
+            if (al < 0.05f) continue
+            for (end in 0..1) {
+                val px = if (end == 0) a.ax else a.bx; val py = if (end == 0) a.ay else a.by
+                if (armsAt(px, py, a.lv).size >= 2) continue
+                val dax = (a.bx - a.ax) / al; val day = (a.by - a.ay) / al
+                for (b in list) {
+                    if (b.id == a.id || b.lv != a.lv) continue
+                    val bl = b.len
+                    if (bl < 0.1f) continue
+                    val bx = (b.bx - b.ax) / bl; val by = (b.by - b.ay) / bl
+                    if (abs(dax * by - day * bx) < 0.1f) continue
+                    val s = (px - b.ax) * bx + (py - b.ay) * by
+                    if (s < 0.05f || s > bl - 0.05f) continue
+                    val d = abs(-(px - b.ax) * by + (py - b.ay) * bx)
+                    val tol = if (ids != null) max(snap, b.t / 2 + 0.02f) else snap
+                    if (d > tol) continue
+                    val qx = b.ax + bx * s; val qy = b.ay + by * s
+                    if (d > 0.0005f) updateWall(if (end == 1) a.copy(bx = qx, by = qy) else a.copy(ax = qx, ay = qy))
+                    splitWallAt(b.id, qx, qy)
+                    return true
+                }
+            }
+        }
+        for (i in list.indices) for (j in i + 1 until list.size) {
+            val a = list[i]; val b = list[j]
+            if (a.lv != b.lv) continue
+            if (ids != null && a.id !in ids && b.id !in ids) continue
+            val al = a.len; val bl = b.len
+            if (al < 0.1f || bl < 0.1f) continue
+            val dax = (a.bx - a.ax) / al; val day = (a.by - a.ay) / al
+            val dbx = (b.bx - b.ax) / bl; val dby = (b.by - b.ay) / bl
+            val cr = dax * dby - day * dbx
+            if (abs(cr) < 0.1f) continue
+            val t = ((b.ax - a.ax) * dby - (b.ay - a.ay) * dbx) / cr
+            val u = ((b.ax - a.ax) * day - (b.ay - a.ay) * dax) / cr
+            if (t < 0.05f || t > al - 0.05f || u < 0.05f || u > bl - 0.05f) continue
+            val ix = a.ax + dax * t; val iy = a.ay + day * t
+            splitWallAt(a.id, ix, iy); splitWallAt(b.id, ix, iy)
+            return true
+        }
+        return false
+    }
+
     private fun moveB(w: Wall, nx: Float, ny: Float) {
         for (o in walls.toList()) {
-            if (o.id == w.id) continue
+            if (o.id == w.id || o.lv != w.lv) continue
             if (hypot(o.ax - w.bx, o.ay - w.by) < 0.01f) updateWall(o.copy(ax = nx, ay = ny))
             else if (hypot(o.bx - w.bx, o.by - w.by) < 0.01f) updateWall(o.copy(bx = nx, by = ny))
         }
         updateWall(w.copy(bx = nx, by = ny))
     }
 
-    fun setWallLength(id: Long, newLen: Float) {
+    /**
+     * Change la longueur d'un mur. side : 0 = on tire la fin B, 1 = on tire le début A, 2 = des deux côtés (le centre ne bouge pas).
+     * Les portes et fenêtres gardent leur place sur le mur.
+     */
+    fun setWallLength(id: Long, newLen: Float, side: Int = 0) {
         val w = walls.firstOrNull { it.id == id } ?: return
         val l = w.len.coerceAtLeast(1e-4f)
-        moveB(w, w.ax + (w.bx - w.ax) / l * newLen, w.ay + (w.by - w.ay) / l * newLen)
+        val nl = newLen.coerceAtLeast(0.1f)
+        val ux = (w.bx - w.ax) / l; val uy = (w.by - w.ay) / l
+        val grow = nl - l
+        val shiftA = when (side) { 1 -> grow; 2 -> grow / 2; else -> 0f }
+        val ops = openings.filter { it.wallId == id }.map { it to it.t * l }
+        when (side) {
+            1 -> moveWallEnd(id, false, w.bx - ux * nl, w.by - uy * nl)
+            2 -> {
+                moveWallEnd(id, false, w.ax - ux * grow / 2, w.ay - uy * grow / 2)
+                moveWallEnd(id, true, w.bx + ux * grow / 2, w.by + uy * grow / 2)
+            }
+            else -> moveB(w, w.ax + ux * nl, w.ay + uy * nl)
+        }
+        for ((o, pos) in ops) {
+            val half = o.w / 2 / nl
+            updateOpening(o.copy(t = ((pos + shiftA) / nl).coerceIn(half, (1 - half).coerceAtLeast(half))))
+        }
+    }
+
+    /** Intitulés « gauche / droite » (ou « haut / bas ») des deux bouts d'un mur, selon son orientation sur le plan. */
+    fun sideNames(w: Wall): Triple<String, String, Boolean> {
+        val horiz = abs(w.bx - w.ax) >= abs(w.by - w.ay)
+        val aFirst = if (horiz) w.ax <= w.bx else w.ay <= w.by
+        val n1 = if (horiz) "Gauche" else "Haut"; val n2 = if (horiz) "Droite" else "Bas"
+        return Triple(n1, n2, aFirst)
     }
 
     /** Angle du mur en degrés (0..360), 0 = vers la droite, 90 = vers le bas. */
@@ -518,7 +786,7 @@ class Project {
         val c = cos(th); val s = sin(th)
         val fx = vx0 + (ux * c - uy * s) * ol; val fy = vy0 + (ux * s + uy * c) * ol
         for (o in walls.toList()) {
-            if (o.id == n.id || o.id == w.id) continue
+            if (o.id == n.id || o.id == w.id || o.lv != w.lv) continue
             if (hypot(o.ax - ox, o.ay - oy) < 0.02f) updateWall(o.copy(ax = fx, ay = fy))
             else if (hypot(o.bx - ox, o.by - oy) < 0.02f) updateWall(o.copy(bx = fx, by = fy))
         }
@@ -540,7 +808,7 @@ class Project {
         val w = walls.firstOrNull { it.id == id } ?: return
         val ox = if (atEnd) w.bx else w.ax; val oy = if (atEnd) w.by else w.ay
         for (o in walls.toList()) {
-            if (o.id == w.id) continue
+            if (o.id == w.id || o.lv != w.lv) continue
             if (hypot(o.ax - ox, o.ay - oy) < 0.01f) updateWall(o.copy(ax = nx, ay = ny))
             else if (hypot(o.bx - ox, o.by - oy) < 0.01f) updateWall(o.copy(bx = nx, by = ny))
         }
@@ -553,6 +821,7 @@ class Project {
         val b = walls.firstOrNull { it.id == idB } ?: return "Mur introuvable"
         val ad = a.len; val bd = b.len
         if (ad < 1e-3f || bd < 1e-3f) return "Mur trop court"
+        if (a.lv != b.lv) return "Les deux murs doivent être sur le même niveau"
         val dax = (a.bx - a.ax) / ad; val day = (a.by - a.ay) / ad
         val dbx = (b.bx - b.ax) / bd; val dby = (b.by - b.ay) / bd
         val cr = dax * dby - day * dbx
@@ -573,10 +842,14 @@ class Project {
         val ix = a.ax + dax * t; val iy = a.ay + day * t
         val aInside = t > 0.05f && t < ad - 0.05f
         val bInside = u > 0.05f && u < bd - 0.05f
-        if (aInside && bInside) return "Les murs se croisent au milieu : rien à joindre"
         snapshot()
+        if (aInside && bInside) {
+            val n = healJunctions(setOf(idA, idB))
+            return if (n > 0) "Murs joints au croisement" else "Les murs sont déjà joints"
+        }
         if (!aInside) moveWallEnd(idA, t > ad / 2, ix, iy)
         if (!bInside) moveWallEnd(idB, u > bd / 2, ix, iy)
+        if (aInside || bInside) healJunctions(setOf(idA, idB))
         return if (aInside || bInside) "Murs joints en T" else "Murs joints au coin"
     }
 
@@ -650,9 +923,10 @@ class Project {
     class Joint(val x: Float, val y: Float, val ux: Float, val uy: Float, val vx: Float, val vy: Float, val angle: Float, val idA: Long, val idB: Long)
 
     /** Tous les coins où exactement deux murs se rejoignent (une fois par coin). */
-    fun joints(): List<Joint> {
+    fun joints(lv: Int = level): List<Joint> {
         val out = ArrayList<Joint>()
         for (w in walls) {
+            if (w.lv != lv) continue
             for (atEnd in listOf(false, true)) {
                 val nb = endNeighbor(w, atEnd) ?: continue
                 val n = nb.first
@@ -677,6 +951,7 @@ class Project {
         if (len < 0.3f) return null
         val len10 = ((len * 10).roundToInt() / 10f).coerceAtLeast(0.1f)
         for (o in walls) {
+            if (o.lv != level) continue
             val atA = hypot(o.ax - ax, o.ay - ay) < 0.02f
             val atB = hypot(o.bx - ax, o.by - ay) < 0.02f
             if (!atA && !atB) continue
@@ -716,6 +991,7 @@ class Project {
         snapshot()
         var changed = 0
         for (w in walls.toList()) {
+            if (w.lv != level) continue
             val l = w.len
             if (l < 1e-3f) continue
             val ts = ArrayList<Float>(); ts.add(0f); ts.add(1f)
@@ -846,7 +1122,7 @@ class Project {
     fun subtractFromSlabs(pts: List<Pair<Float, Float>>, surfaces: Boolean): String {
         if (pts.size < 3) return "Forme invalide"
         val parts = if (isConvex(pts)) listOf(pts) else earClip(pts)
-        val targets = slabs.filter { (it.name != "Dalle") == surfaces }
+        val targets = slabs.filter { it.lv == level && (it.name != "Dalle") == surfaces }
         if (parts.isEmpty() || targets.isEmpty()) return "Rien à soustraire"
         snapshot()
         var changed = 0
@@ -895,6 +1171,7 @@ class Project {
             o.put("h", w.h.toDouble()); o.put("t", w.t.toDouble()); o.put("mat", w.mat.name); o.put("tint", w.tint)
             o.put("chainH", w.chainH.toDouble()); o.put("chainMat", w.chainMat.name); o.put("cat", w.cat.name)
             o.put("chainBotH", w.chainBotH.toDouble()); o.put("chainExtra", w.chainExtra.toDouble()); o.put("chainRound", w.chainRound)
+            if (w.lv != 0) o.put("lv", w.lv)
             wa.put(o)
         }
         root.put("walls", wa)
@@ -914,6 +1191,7 @@ class Project {
             o.put("id", c.id); o.put("x", c.x.toDouble()); o.put("y", c.y.toDouble())
             o.put("size", c.size.toDouble()); o.put("depth", c.depth.toDouble()); o.put("round", c.round)
             o.put("h", c.h.toDouble()); o.put("mat", c.mat.name); o.put("tint", c.tint)
+            if (c.lv != 0) o.put("lv", c.lv)
             ca.put(o)
         }
         root.put("columns", ca)
@@ -924,6 +1202,7 @@ class Project {
             for (pt in sl.pts) { pa.put(pt.first.toDouble()); pa.put(pt.second.toDouble()) }
             o.put("id", sl.id); o.put("pts", pa); o.put("z", sl.z.toDouble()); o.put("t", sl.t.toDouble())
             o.put("mat", sl.mat.name); o.put("tint", sl.tint); o.put("name", sl.name)
+            if (sl.lv != 0) o.put("lv", sl.lv)
             sa.put(o)
         }
         root.put("slabs", sa)
@@ -932,6 +1211,7 @@ class Project {
             val o = JSONObject()
             o.put("id", dc.id); o.put("type", dc.type.name); o.put("x", dc.x.toDouble()); o.put("y", dc.y.toDouble())
             o.put("w", dc.w.toDouble()); o.put("d", dc.d.toDouble()); o.put("h", dc.h.toDouble()); o.put("rot", dc.rot.toDouble()); o.put("tint", dc.tint)
+            if (dc.lv != 0) o.put("lv", dc.lv)
             da.put(o)
         }
         root.put("decos", da)
@@ -942,6 +1222,7 @@ class Project {
             o.put("w", st.w.toDouble()); o.put("steps", st.steps); o.put("tread", st.tread.toDouble()); o.put("rise", st.rise.toDouble())
             o.put("landing", st.landing.toDouble()); o.put("mirror", st.mirror); o.put("rail", st.rail)
             o.put("mat", st.mat.name); o.put("tint", st.tint)
+            if (st.lv != 0) o.put("lv", st.lv)
             ta.put(o)
         }
         root.put("stairs", ta)
@@ -950,6 +1231,8 @@ class Project {
         r.put("pitch", roof.pitch.toDouble()); r.put("overhang", roof.overhang.toDouble()); r.put("thick", roof.thick.toDouble())
         r.put("mat", roof.mat.name); r.put("tint", roof.tint)
         root.put("roof", r)
+        root.put("style", style.name)
+        root.put("level", level); root.put("lvMin", lvMin); root.put("lvMax", lvMax); root.put("floorH", floorH.toDouble())
         return root.toString()
     }
 
@@ -965,7 +1248,7 @@ class Project {
                     h = o.fl("h", 2.5f), t = o.fl("t", 0.2f), mat = o.enm("mat", Mat.ENDUIT), tint = o.tn("tint"),
                     chainH = o.fl("chainH", 0f), chainMat = o.enm("chainMat", Mat.BETON), cat = o.enm("cat", WallCat.PORTEUR),
                     chainBotH = o.fl("chainBotH", 0f), chainExtra = o.fl("chainExtra", 0.03f),
-                    chainRound = o.optBoolean("chainRound", false)))
+                    chainRound = o.optBoolean("chainRound", false), lv = o.optInt("lv", 0)))
                 maxId = max(maxId, o.getLong("id"))
             }
         }
@@ -985,7 +1268,7 @@ class Project {
                 val o = a.getJSONObject(i)
                 columns.add(Poteau(
                     id = o.getLong("id"), x = o.fl("x", 0f), y = o.fl("y", 0f), size = o.fl("size", 0.3f), depth = o.fl("depth", 0.3f),
-                    round = o.optBoolean("round", false), h = o.fl("h", 2.5f), mat = o.enm("mat", Mat.BETON), tint = o.tn("tint")))
+                    round = o.optBoolean("round", false), h = o.fl("h", 2.5f), mat = o.enm("mat", Mat.BETON), tint = o.tn("tint"), lv = o.optInt("lv", 0)))
                 maxId = max(maxId, o.getLong("id"))
             }
         }
@@ -998,7 +1281,7 @@ class Project {
                 while (k + 1 < pa.length()) { pts.add(pa.getDouble(k).toFloat() to pa.getDouble(k + 1).toFloat()); k += 2 }
                 slabs.add(Slab(
                     id = o.getLong("id"), pts = pts, z = o.fl("z", 0f), t = o.fl("t", 0.15f),
-                    mat = o.enm("mat", Mat.BETON), tint = o.tn("tint"), name = o.optString("name", "Dalle")))
+                    mat = o.enm("mat", Mat.BETON), tint = o.tn("tint"), name = o.optString("name", "Dalle"), lv = o.optInt("lv", 0)))
                 maxId = max(maxId, o.getLong("id"))
             }
         }
@@ -1008,7 +1291,7 @@ class Project {
                 val t = o.enm("type", DecoType.SOFA)
                 decos.add(Deco(
                     id = o.getLong("id"), type = t, x = o.fl("x", 0f), y = o.fl("y", 0f),
-                    w = o.fl("w", t.w), d = o.fl("d", t.d), h = o.fl("h", t.h), rot = o.fl("rot", 0f), tint = o.tn("tint")))
+                    w = o.fl("w", t.w), d = o.fl("d", t.d), h = o.fl("h", t.h), rot = o.fl("rot", 0f), tint = o.tn("tint"), lv = o.optInt("lv", 0)))
                 maxId = max(maxId, o.getLong("id"))
             }
         }
@@ -1021,7 +1304,7 @@ class Project {
                     id = o.getLong("id"), kind = k, x = o.fl("x", 0f), y = o.fl("y", 0f), rot = o.fl("rot", 0f),
                     w = o.fl("w", df.w), steps = o.optInt("steps", df.steps).coerceIn(1, 60), tread = o.fl("tread", df.tread), rise = o.fl("rise", df.rise),
                     landing = o.fl("landing", df.landing), mirror = o.optBoolean("mirror", false), rail = o.optBoolean("rail", df.rail),
-                    mat = o.enm("mat", Mat.BETON), tint = o.tn("tint")))
+                    mat = o.enm("mat", Mat.BETON), tint = o.tn("tint"), lv = o.optInt("lv", 0)))
                 maxId = max(maxId, o.getLong("id"))
             }
         }
@@ -1031,7 +1314,16 @@ class Project {
                 pitch = r.fl("pitch", 30f), overhang = r.fl("overhang", 0.4f), thick = r.fl("thick", 0.15f),
                 mat = r.enm("mat", Mat.TUILE), tint = r.tn("tint"))
         }
+        style = root.enm("style", HouseStyle.MODERN)
         nextId = max(root.optLong("nextId", 1L), maxId + 1)
+        floorH = root.fl("floorH", 3.0f).coerceIn(2.2f, 5f)
+        lvMin = root.optInt("lvMin", -1); lvMax = root.optInt("lvMax", 1)
+        val used = walls.map { it.lv } + columns.map { it.lv } + slabs.map { it.lv } + decos.map { it.lv } + stairs.map { it.lv }
+        if (used.isNotEmpty()) { lvMin = min(lvMin, used.min()); lvMax = max(lvMax, used.max()) }
+        lvMin = lvMin.coerceIn(-3, 0); lvMax = lvMax.coerceIn(0, 9)
+        level = root.optInt("level", 0).coerceIn(lvMin, lvMax)
+        viewTo = 99; measures = emptyList(); measureInfo = ""; measurePt = null
+        healJunctions()
     }
 
     fun addOpening(x: Float, y: Float, type: OType): Boolean {
@@ -1047,7 +1339,7 @@ class Project {
     }
 
     private fun opCenter(op: Opening): Pair<Float, Float>? {
-        val wl = walls.firstOrNull { it.id == op.wallId } ?: return null
+        val wl = walls.firstOrNull { it.id == op.wallId && it.lv == level } ?: return null
         return (wl.ax + (wl.bx - wl.ax) * op.t) to (wl.ay + (wl.by - wl.ay) * op.t)
     }
 
@@ -1061,10 +1353,11 @@ class Project {
         return c
     }
 
-    fun pick(x: Float, y: Float): Sel? {
+    fun pick(x: Float, y: Float, wallR: Float = 0.35f): Sel? {
         openings.firstOrNull { op -> opCenter(op)?.let { hypot(x - it.first, y - it.second) < op.w / 2 } ?: false }?.let { return Sel.O(it.id) }
-        columns.firstOrNull { abs(x - it.x) <= it.size / 2 + 0.1f && abs(y - it.y) <= it.depth / 2 + 0.1f }?.let { return Sel.C(it.id) }
+        columns.firstOrNull { it.lv == level && abs(x - it.x) <= it.size / 2 + 0.1f && abs(y - it.y) <= it.depth / 2 + 0.1f }?.let { return Sel.C(it.id) }
         decos.lastOrNull { d ->
+            if (d.lv != level) return@lastOrNull false
             val r = -Math.toRadians(d.rot.toDouble())
             val dx = x - d.x; val dy = y - d.y
             val u = dx * cos(r).toFloat() - dy * sin(r).toFloat()
@@ -1072,6 +1365,7 @@ class Project {
             abs(u) <= d.w / 2 + 0.05f && abs(v) <= d.d / 2 + 0.05f
         }?.let { return Sel.D(it.id) }
         stairs.lastOrNull { st ->
+            if (st.lv != level) return@lastOrNull false
             val g = stairGeo(st)
             val r = -Math.toRadians(st.rot.toDouble())
             val dx = x - st.x; val dy = y - st.y
@@ -1079,8 +1373,8 @@ class Project {
             val v = dx * sin(r).toFloat() + dy * cos(r).toFloat()
             abs(u) <= g.hu + 0.05f && abs(v) <= g.hv + 0.05f
         }?.let { return Sel.T(it.id) }
-        nearestWall(x, y, 0.35f)?.let { return Sel.W(it.first.id) }
-        slabs.lastOrNull { inside(it.pts, x, y) }?.let { return Sel.S(it.id) }
+        nearestWall(x, y, wallR)?.let { return Sel.W(it.first.id) }
+        slabs.lastOrNull { it.lv == level && inside(it.pts, x, y) }?.let { return Sel.S(it.id) }
         return null
     }
 
@@ -1099,24 +1393,35 @@ class Project {
     private var mvDeco: Deco? = null
     private var mvStair: Stair? = null
 
-    fun moveBegin(x: Float, y: Float): Boolean {
-        val s = pick(x, y) ?: return false
-        snapshot(); sel = s; mvStart = x to y
+    private var mvFixed: Pair<Float, Float>? = null
+
+    /** grab : rayon (m) dans lequel on saisit une extrémité de mur au doigt. Une extrémité du mur déjà choisi est saisie en priorité. */
+    fun moveBegin(x: Float, y: Float, grab: Float = 0.3f): Boolean {
+        var s: Sel? = null
+        val cur = sel
+        if (cur is Sel.W) {
+            val cw = walls.firstOrNull { it.id == cur.id && it.lv == level }
+            if (cw != null && (hypot(x - cw.ax, y - cw.ay) < grab || hypot(x - cw.bx, y - cw.by) < grab)) s = cur
+        }
+        if (s == null) s = pick(x, y, max(0.35f, grab)) ?: return false
+        snapshot(); sel = s; mvStart = x to y; mvFixed = null
         mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvStair = null; mvLinked = emptyList(); mvMode = 0
         when (s) {
             is Sel.W -> {
                 val w = walls.first { it.id == s.id }; mvWall = w
+                val da = hypot(x - w.ax, y - w.ay); val db = hypot(x - w.bx, y - w.by)
                 mvMode = when {
-                    hypot(x - w.ax, y - w.ay) < 0.3f -> 1
-                    hypot(x - w.bx, y - w.by) < 0.3f -> 2
+                    da < grab && da <= db -> 1
+                    db < grab -> 2
                     else -> 0
                 }
+                if (mvMode != 0) mvFixed = if (mvMode == 1) w.bx to w.by else w.ax to w.ay
                 if (mvMode != 0) {
                     val px = if (mvMode == 1) w.ax else w.bx
                     val py = if (mvMode == 1) w.ay else w.by
                     val linked = ArrayList<Pair<Wall, Boolean>>()
                     for (o in walls) {
-                        if (o.id == w.id) continue
+                        if (o.id == w.id || o.lv != w.lv) continue
                         if (hypot(o.ax - px, o.ay - py) < 0.01f) linked.add(o to true)
                         if (hypot(o.bx - px, o.by - py) < 0.01f) linked.add(o to false)
                     }
@@ -1140,9 +1445,33 @@ class Project {
     }
 
     fun moveTo(x: Float, y: Float) {
-        val dx = ((x - mvStart.first) * 10).roundToInt() / 10f
-        val dy = ((y - mvStart.second) * 10).roundToInt() / 10f
+        var dx = ((x - mvStart.first) * 10).roundToInt() / 10f
+        var dy = ((y - mvStart.second) * 10).roundToInt() / 10f
         mvWall?.let { w ->
+            if (mvMode != 0) {
+                // on tire une extrémité : aimantée aux autres coins et dans le prolongement du mur (pour allonger ou raccourcir droit)
+                val ex = if (mvMode == 1) w.ax else w.bx; val ey = if (mvMode == 1) w.ay else w.by
+                var tx = ex + dx; var ty = ey + dy
+                val fx = mvFixed?.first ?: ex; val fy = mvFixed?.second ?: ey
+                val l0 = hypot(ex - fx, ey - fy)
+                var snapped = false
+                for (o in walls) {
+                    if (o.id == w.id || o.lv != w.lv) continue
+                    if (hypot(tx - o.ax, ty - o.ay) < 0.15f) { tx = o.ax; ty = o.ay; snapped = true; break }
+                    if (hypot(tx - o.bx, ty - o.by) < 0.15f) { tx = o.bx; ty = o.by; snapped = true; break }
+                }
+                if (!snapped && l0 > 0.01f) {
+                    val ux = (ex - fx) / l0; val uy = (ey - fy) / l0
+                    val vx = tx - fx; val vy = ty - fy
+                    val along = vx * ux + vy * uy
+                    val perp = abs(vx * uy - vy * ux)
+                    if (perp < 0.12f) {
+                        val al = (along * 10).roundToInt() / 10f
+                        tx = fx + ux * al; ty = fy + uy * al
+                    }
+                }
+                dx = tx - ex; dy = ty - ey
+            }
             when (mvMode) {
                 0 -> updateWall(w.copy(ax = w.ax + dx, ay = w.ay + dy, bx = w.bx + dx, by = w.by + dy))
                 1 -> { updateWall(w.copy(ax = w.ax + dx, ay = w.ay + dy)); relink(dx, dy) }
@@ -1161,6 +1490,209 @@ class Project {
             val half = o.w / 2 / wl.len.coerceAtLeast(1e-4f)
             updateOpening(o.copy(t = u.coerceIn(half, (1 - half).coerceAtLeast(half))))
         }
+    }
+
+    /** Fin d'un déplacement : un mur posé contre un autre s'y joint (T, croisement). */
+    fun moveFinish() {
+        val ids = HashSet<Long>()
+        mvWall?.let { ids.add(it.id) }
+        for ((o, _) in mvLinked) ids.add(o.id)
+        if (ids.isNotEmpty()) healJunctions(ids, 0.05f)
+    }
+
+    // ---------------------------------------------------------------- niveaux du bâtiment
+    fun selectLevel(k: Int) {
+        level = k.coerceIn(lvMin, lvMax)
+        multi = emptyList(); clearMeasures()
+    }
+
+    fun levelCount(k: Int): Int =
+        walls.count { it.lv == k } + columns.count { it.lv == k } + slabs.count { it.lv == k } + decos.count { it.lv == k } + stairs.count { it.lv == k }
+
+    fun addLevelUp(): String {
+        if (lvMax >= 9) return "Nombre maximum d'étages atteint"
+        lvMax++; selectLevel(lvMax); return levelName(lvMax) + " ajouté"
+    }
+
+    fun addLevelDown(): String {
+        if (lvMin <= -3) return "Nombre maximum de sous-sols atteint"
+        lvMin--; selectLevel(lvMin); return levelName(lvMin) + " ajouté"
+    }
+
+    /** On ne peut retirer que le niveau le plus haut (étage) ou le plus bas (sous-sol), et seulement s'il est vide. */
+    fun canRemoveLevel(k: Int): Boolean = ((k == lvMax && k > 0) || (k == lvMin && k < 0)) && levelCount(k) == 0
+
+    fun removeLevel(k: Int): String {
+        if (!canRemoveLevel(k)) return "Ce niveau contient des éléments ou ne peut pas être retiré"
+        if (k > 0) lvMax-- else lvMin++
+        selectLevel(if (k > 0) k - 1 else k + 1)
+        return levelName(k) + " retiré"
+    }
+
+    // ---------------------------------------------------------------- copier / dupliquer
+    /**
+     * Copie la sélection (murs avec leurs portes et fenêtres, poteaux, dalles, objets, escaliers).
+     * count copies, chacune décalée de (dx, dy) mètres de plus que la précédente ; toLevel = niveau de destination.
+     */
+    fun duplicateSelection(dx: Float, dy: Float, count: Int = 1, toLevel: Int = level): String {
+        val src = multi
+        if (src.isEmpty()) return "Touchez d'abord ce qu'il faut copier"
+        if (src.all { it is Sel.O }) return "Une porte ou une fenêtre se copie avec son mur : choisissez le mur"
+        snapshot()
+        val made = ArrayList<Sel>(); val newWalls = HashSet<Long>()
+        val n = count.coerceIn(1, 20)
+        for (k in 1..n) {
+            val ox = dx * k; val oy = dy * k
+            val idMap = HashMap<Long, Long>()
+            for (sl in src) {
+                when (sl) {
+                    is Sel.W -> walls.firstOrNull { it.id == sl.id }?.let { w ->
+                        val nid = nextId++; idMap[w.id] = nid; newWalls.add(nid)
+                        walls.add(w.copy(id = nid, ax = w.ax + ox, ay = w.ay + oy, bx = w.bx + ox, by = w.by + oy, lv = toLevel)); made.add(Sel.W(nid))
+                    }
+                    is Sel.C -> columns.firstOrNull { it.id == sl.id }?.let { c ->
+                        val nid = nextId++; columns.add(c.copy(id = nid, x = c.x + ox, y = c.y + oy, lv = toLevel)); made.add(Sel.C(nid))
+                    }
+                    is Sel.S -> slabs.firstOrNull { it.id == sl.id }?.let { b ->
+                        val nid = nextId++; slabs.add(b.copy(id = nid, pts = b.pts.map { (it.first + ox) to (it.second + oy) }, lv = toLevel)); made.add(Sel.S(nid))
+                    }
+                    is Sel.D -> decos.firstOrNull { it.id == sl.id }?.let { d ->
+                        val nid = nextId++; decos.add(d.copy(id = nid, x = d.x + ox, y = d.y + oy, lv = toLevel)); made.add(Sel.D(nid))
+                    }
+                    is Sel.T -> stairs.firstOrNull { it.id == sl.id }?.let { t ->
+                        val nid = nextId++; stairs.add(t.copy(id = nid, x = t.x + ox, y = t.y + oy, lv = toLevel)); made.add(Sel.T(nid))
+                    }
+                    is Sel.O -> {}
+                }
+            }
+            for (o in openings.toList()) {
+                val nw = idMap[o.wallId] ?: continue
+                openings.add(o.copy(id = nextId++, wallId = nw))
+            }
+        }
+        if (newWalls.isNotEmpty() && (dx != 0f || dy != 0f || toLevel != level)) healJunctions(newWalls, 0.03f)
+        multi = made
+        return if (n == 1) "Copie créée" else "$n copies créées"
+    }
+
+    /** Copie la sélection (ou tout le niveau si rien n'est choisi) vers un autre niveau, à la même place. */
+    fun copyToLevel(k: Int): String {
+        if (k == level) return "Choisissez un autre niveau"
+        if (multi.isEmpty()) selectAll()
+        if (multi.isEmpty()) return "Ce niveau est vide : rien à copier"
+        val r = duplicateSelection(0f, 0f, 1, k)
+        level = k
+        return "$r vers ${levelName(k)}"
+    }
+
+    // ---------------------------------------------------------------- mètre
+    fun clearMeasures() { measures = emptyList(); measureInfo = ""; measurePt = null }
+
+    private fun wallQuad(w: Wall): FloatArray {
+        val en = ends(w)
+        val l = w.len.coerceAtLeast(1e-4f)
+        val dx = (w.bx - w.ax) / l; val dy = (w.by - w.ay) / l
+        val nx = -dy * w.t / 2; val ny = dx * w.t / 2
+        return floatArrayOf(
+            w.ax + dx * en[0] + nx, w.ay + dy * en[0] + ny, w.ax + dx * (l + en[2]) + nx, w.ay + dy * (l + en[2]) + ny,
+            w.ax + dx * (l + en[3]) - nx, w.ay + dy * (l + en[3]) - ny, w.ax + dx * en[1] - nx, w.ay + dy * en[1] - ny)
+    }
+
+    /** Distance jusqu'au premier mur du niveau dans la direction (rx, ry), ou null s'il n'y en a pas. */
+    private fun rayToWall(x: Float, y: Float, rx: Float, ry: Float): Float? {
+        var best: Float? = null
+        for (w in walls) {
+            if (w.lv != level || w.len < 1e-3f) continue
+            val q = wallQuad(w)
+            for (i in 0 until 4) {
+                val j = (i + 1) % 4
+                val ax = q[2 * i]; val ay = q[2 * i + 1]
+                val ex = q[2 * j] - ax; val ey = q[2 * j + 1] - ay
+                val den = rx * ey - ry * ex
+                if (abs(den) < 1e-6f) continue
+                val u = ((ax - x) * ey - (ay - y) * ex) / den
+                val t = ((ax - x) * ry - (ay - y) * rx) / den
+                if (u > 1e-4f && t >= 0f && t <= 1f && (best == null || u < best!!)) best = u
+            }
+        }
+        return best
+    }
+
+    /** +1 si l'extérieur du bâtiment est du côté gauche du mur (sens A→B), -1 à droite, 0 si on ne peut pas savoir. */
+    fun outsideSide(w: Wall): Int {
+        val l = w.len
+        if (l < 1e-3f) return 0
+        val dx = (w.bx - w.ax) / l; val dy = (w.by - w.ay) / l
+        val nx = -dy; val ny = dx
+        val mx = (w.ax + w.bx) / 2; val my = (w.ay + w.by) / 2
+        fun hits(sg: Int): Int {
+            val rx = nx * sg; val ry = ny * sg
+            val ox = mx + rx * (w.t / 2 + 0.05f); val oy = my + ry * (w.t / 2 + 0.05f)
+            var n = 0
+            for (o in walls) {
+                if (o.id == w.id || o.lv != w.lv || o.cat == WallCat.CLOTURE || o.cat == WallCat.TOLE) continue
+                val ex = o.bx - o.ax; val ey = o.by - o.ay
+                val den = rx * ey - ry * ex
+                if (abs(den) < 1e-5f) continue
+                val u = ((o.ax - ox) * ey - (o.ay - oy) * ex) / den
+                val t = ((o.ax - ox) * ry - (o.ay - oy) * rx) / den
+                if (u > 0f && t >= 0f && t <= 1f) n++
+            }
+            return n
+        }
+        val h1 = hits(1); val h2 = hits(-1)
+        return when { h1 == 0 && h2 > 0 -> 1; h2 == 0 && h1 > 0 -> -1; else -> 0 }
+    }
+
+    /** Touche avec l'outil Mètre. Mode 0 : mètre automatique (pièce ou mur). Mode 1 : distance entre deux points. */
+    fun measureTap(x: Float, y: Float) {
+        if (measureMode == 1) {
+            val (sx, sy) = snap(x, y)
+            val a = measurePt
+            if (a == null) {
+                measurePt = sx to sy
+                measures = listOf(MLine(sx, sy, sx, sy, ""))
+                measureInfo = "Point de départ posé : touchez le point d'arrivée"
+            } else {
+                val d = hypot(sx - a.first, sy - a.second)
+                measures = listOf(MLine(a.first, a.second, sx, sy, "%.2f m".format(d)))
+                measureInfo = "Distance %.2f m  ·  horizontale %.2f m  ·  verticale %.2f m".format(d, abs(sx - a.first), abs(sy - a.second))
+                measurePt = null
+            }
+            return
+        }
+        measurePt = null
+        // sur un mur : ses mesures
+        val nw = nearestWall(x, y, 0.6f)
+        if (nw != null) {
+            val w = nw.first
+            val l = w.len.coerceAtLeast(1e-4f)
+            val dx = (w.bx - w.ax) / l; val dy = (w.by - w.ay) / l
+            val dist = abs(-(x - w.ax) * dy + (y - w.ay) * dx)
+            if (dist <= w.t / 2 + 0.12f) {
+                val en = ends(w)
+                val front = (l + en[2]) - en[0]; val back = (l + en[3]) - en[1]
+                val os = outsideSide(w)
+                val txt = if (abs(front - back) < 0.005f) "face %.2f m".format(front)
+                    else if (os != 0) { val ext = if (os == 1) front else back; val inn = if (os == 1) back else front; "extérieur %.2f m  ·  intérieur %.2f m".format(ext, inn) }
+                    else "faces %.2f m et %.2f m".format(max(front, back), min(front, back))
+                measures = listOf(MLine(w.ax, w.ay, w.bx, w.by, "%.2f m".format(l)))
+                measureInfo = "Mur : axe %.2f m  ·  %s  ·  épaisseur %d cm  ·  hauteur %.2f m".format(l, txt, (w.t * 100).roundToInt(), w.h)
+                return
+            }
+        }
+        // dans une pièce : largeur et longueur
+        val dl = rayToWall(x, y, -1f, 0f); val dr = rayToWall(x, y, 1f, 0f)
+        val du = rayToWall(x, y, 0f, -1f); val dd = rayToWall(x, y, 0f, 1f)
+        val lines = ArrayList<MLine>()
+        var wd: Float? = null; var ln: Float? = null
+        if (dl != null && dr != null) { wd = dl + dr; lines.add(MLine(x - dl, y, x + dr, y, "%.2f m".format(wd))) }
+        if (du != null && dd != null) { ln = du + dd; lines.add(MLine(x, y - du, x, y + dd, "%.2f m".format(ln))) }
+        if (lines.isEmpty()) { measures = emptyList(); measureInfo = "Aucun mur autour de ce point : touchez à l'intérieur d'une pièce ou sur un mur"; return }
+        measures = lines
+        measureInfo = if (wd != null && ln != null) "Pièce : largeur %.2f m  ×  longueur %.2f m  ·  environ %.1f m²".format(wd, ln, wd * ln)
+            else if (wd != null) "Largeur %.2f m (pièce ouverte dans l'autre sens)".format(wd)
+            else "Longueur %.2f m (pièce ouverte dans l'autre sens)".format(ln)
     }
 
     /** minX, minY, maxX, maxY en mètres (plan). */
