@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -37,6 +38,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -160,6 +162,46 @@ fun HomeScreen(onOpen: (String) -> Unit, onCreate: (String) -> Unit) {
 // ---------------------------------------------------------------- composants de réglage
 private val NUM_RE = Regex("""^(-?\d+(?:[.,]\d+)?)\s*(cm|m|°)$""")
 
+/** Curseur fin (30 dp de haut) : prend peu de place, se manipule d'un doigt, n'importe où sur la barre. */
+@Composable
+fun CompactSlider(value: Float, range: ClosedFloatingPointRange<Float>, modifier: Modifier = Modifier, onChange: (Float) -> Unit) {
+    val rng by rememberUpdatedState(range)
+    val cb by rememberUpdatedState(onChange)
+    var wPx by remember { mutableFloatStateOf(1f) }
+    var hPx by remember { mutableFloatStateOf(1f) }
+    fun setAt(x: Float) {
+        val pad = hPx * 0.4f
+        val f = ((x - pad) / maxOf(1f, wPx - 2f * pad)).coerceIn(0f, 1f)
+        cb(rng.start + f * (rng.endInclusive - rng.start))
+    }
+    val span = range.endInclusive - range.start
+    val frac = if (span > 0f) ((value - range.start) / span).coerceIn(0f, 1f) else 0f
+    Canvas(
+        modifier.height(30.dp)
+            .onSizeChanged { wPx = it.width.toFloat(); hPx = it.height.toFloat() }
+            .pointerInput(Unit) { detectTapGestures { setAt(it.x) } }
+            .pointerInput(Unit) { detectHorizontalDragGestures(onDragStart = { setAt(it.x) }) { ch, _ -> ch.consume(); setAt(ch.position.x) } }
+    ) {
+        drawIntoCanvas { cv ->
+            val c = cv.nativeCanvas
+            val h = size.height; val w = size.width
+            val pad = h * 0.4f
+            val cy = h / 2f
+            val x = pad + frac * (w - 2f * pad)
+            val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            p.style = android.graphics.Paint.Style.FILL
+            p.color = 0xFFCFD8DC.toInt()
+            c.drawRoundRect(android.graphics.RectF(pad, cy - h * 0.07f, w - pad, cy + h * 0.07f), h * 0.07f, h * 0.07f, p)
+            p.color = 0xFF0D2A6B.toInt()
+            c.drawRoundRect(android.graphics.RectF(pad, cy - h * 0.07f, x, cy + h * 0.07f), h * 0.07f, h * 0.07f, p)
+            p.color = 0xFFFFFFFF.toInt()
+            c.drawCircle(x, cy, h * 0.36f, p)
+            p.color = 0xFF0D2A6B.toInt()
+            c.drawCircle(x, cy, h * 0.30f, p)
+        }
+    }
+}
+
 @Composable
 fun LabeledSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, fmt: (Float) -> String, onChange: (Float) -> Unit) {
     val shown = fmt(value)
@@ -168,13 +210,9 @@ fun LabeledSlider(label: String, value: Float, range: ClosedFloatingPointRange<F
     val scale = if (unit == "cm") 100f else 1f
     var editing by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf("") }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.width(96.dp), fontSize = 13.sp)
-        Slider(
-            value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = { onChange((it * 100).roundToInt() / 100f) },
-            valueRange = range, modifier = Modifier.weight(1f)
-        )
+    Row(Modifier.fillMaxWidth().heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.width(88.dp), fontSize = 12.sp, maxLines = 1)
+        CompactSlider(value.coerceIn(range.start, range.endInclusive), range, Modifier.weight(1f)) { onChange((it * 100).roundToInt() / 100f) }
         if (m != null) {
             BasicTextField(
                 value = if (editing) text else m.groupValues[1],
@@ -185,14 +223,14 @@ fun LabeledSlider(label: String, value: Float, range: ClosedFloatingPointRange<F
                 },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                textStyle = TextStyle(fontSize = 13.sp, color = Color.Black),
-                modifier = Modifier.width(60.dp).border(1.dp, Color.Gray, RoundedCornerShape(4.dp))
-                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                textStyle = TextStyle(fontSize = 12.sp, color = Color.Black),
+                modifier = Modifier.width(54.dp).border(1.dp, Color.Gray, RoundedCornerShape(4.dp))
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
                     .onFocusChanged { st -> editing = st.isFocused; if (st.isFocused) text = m.groupValues[1] }
             )
-            Text(unit, Modifier.width(24.dp).padding(start = 2.dp), fontSize = 12.sp)
+            Text(unit, Modifier.width(22.dp).padding(start = 2.dp), fontSize = 11.sp)
         } else {
-            Text(shown, Modifier.width(84.dp), fontSize = 13.sp)
+            Text(shown, Modifier.width(76.dp), fontSize = 12.sp)
         }
     }
 }
@@ -260,9 +298,9 @@ fun btnColors(sel: Boolean) =
 @Composable
 fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
     Button(
-        onClick = onClick, contentPadding = PaddingValues(horizontal = 12.dp),
+        onClick = onClick, modifier = Modifier.height(34.dp), contentPadding = PaddingValues(horizontal = 10.dp),
         colors = btnColors(selected)
-    ) { Text(text, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+    ) { Text(text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
 }
 
 @Composable
@@ -270,7 +308,7 @@ fun MatRow(opts: List<Mat>, sel: Mat, onPick: (Mat) -> Unit) {
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         opts.forEach { m ->
             Button(
-                onClick = { onPick(m) }, contentPadding = PaddingValues(horizontal = 10.dp),
+                onClick = { onPick(m) }, modifier = Modifier.height(34.dp), contentPadding = PaddingValues(horizontal = 10.dp),
                 colors = btnColors(m == sel)
             ) {
                 Image(Textures.get(m).asImageBitmap(), null, Modifier.size(20.dp).clip(CircleShape))
@@ -297,32 +335,35 @@ fun TintRow(sel: Int, onPick: (Int) -> Unit) {
 @Composable
 fun WallPanel(w: Wall, p: Project? = null, onChange: (Wall) -> Unit) {
     var side by remember(w.id) { mutableStateOf(2) }
+    // les mesures d'abord (longueur, épaisseur, hauteur) : elles restent visibles même quand le panneau est petit
+    if (p != null && w.len > 0.01f) {
+        val (n1, n2, aFirst) = p.sideNames(w)
+        val s1 = if (aFirst) 1 else 0; val s2 = if (aFirst) 0 else 1
+        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Allonger du côté", fontSize = 12.sp)
+            Chip(n1, side == s1) { side = s1 }
+            Chip(n2, side == s2) { side = s2 }
+            Chip("Des deux côtés", side == 2) { side = 2 }
+        }
+        LabeledSlider("Longueur", w.len, 0.3f..30f, { "%.2f m".format(it) }) { p.setWallLength(w.id, it, side) }
+    }
+    LabeledSlider("Épaisseur", w.t, 0.05f..0.50f, { "${(it * 100).roundToInt()} cm" }) { onChange(w.copy(t = it)) }
+    LabeledSlider("Hauteur", w.h, 0.3f..6f, { "%.2f m".format(it) }) { onChange(w.copy(h = it)) }
+    if (p != null && w.len > 0.01f) {
+        LabeledSlider("Angle du mur", p.wallAngle(w), 0f..360f, { "${it.roundToInt()}°" }) { p.setWallAngle(w.id, it) }
+        for (cn in p.cornerAngles(w)) {
+            LabeledSlider(if (cn.atEnd) "Angle coin fin" else "Angle coin début", cn.angle, 10f..170f, { "${it.roundToInt()}°" }) { p.setCornerAngle(w.id, cn.atEnd, it) }
+        }
+    }
     Text("Catégorie de mur", fontSize = 12.sp)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         WallCat.values().forEach { c ->
             Chip(c.label, w.cat == c) { onChange(w.copy(cat = c, t = c.t, h = c.h, mat = c.mat, chainH = c.chainH)) }
         }
     }
-    if (p != null && w.len > 0.01f) {
-        val (n1, n2, aFirst) = p.sideNames(w)
-        val s1 = if (aFirst) 1 else 0; val s2 = if (aFirst) 0 else 1
-        Text("Allonger ou raccourcir le mur du côté", fontSize = 12.sp)
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Chip(n1, side == s1) { side = s1 }
-            Chip(n2, side == s2) { side = s2 }
-            Chip("Des deux côtés", side == 2) { side = 2 }
-        }
-        LabeledSlider("Longueur", w.len, 0.3f..30f, { "%.2f m".format(it) }) { p.setWallLength(w.id, it, side) }
-        LabeledSlider("Angle du mur", p.wallAngle(w), 0f..360f, { "${it.roundToInt()}°" }) { p.setWallAngle(w.id, it) }
-        for (cn in p.cornerAngles(w)) {
-            LabeledSlider(if (cn.atEnd) "Angle coin fin" else "Angle coin début", cn.angle, 10f..170f, { "${it.roundToInt()}°" }) { p.setCornerAngle(w.id, cn.atEnd, it) }
-        }
-    }
     if (p != null && w.len > 0.5f) {
         CutRow("Couper le mur à une mesure", "%.1f".format(w.len / 2), "depuis le début" to "depuis la fin") { v, fromEnd -> p.cutWall(w.id, v, fromEnd) }
     }
-    LabeledSlider("Épaisseur", w.t, 0.05f..0.50f, { "${(it * 100).roundToInt()} cm" }) { onChange(w.copy(t = it)) }
-    LabeledSlider("Hauteur", w.h, 0.3f..6f, { "%.2f m".format(it) }) { onChange(w.copy(h = it)) }
     Text("Matériau", fontSize = 12.sp); MatRow(WALL_MATS, w.mat) { onChange(w.copy(mat = it)) }
     Text("Couleur", fontSize = 12.sp); TintRow(w.tint) { onChange(w.copy(tint = it)) }
     LabeledSlider("Chaînage haut", w.chainH, 0f..0.5f, { "${(it * 100).roundToInt()} cm" }) { onChange(w.copy(chainH = it)) }
@@ -344,6 +385,13 @@ private val COL_PS = listOf(
 
 @Composable
 fun ColumnPanel(c: Poteau, onChange: (Poteau) -> Unit) {
+    if (c.round) {
+        LabeledSlider("Diamètre", c.size, 0.10f..0.80f, { "${(it * 100).roundToInt()} cm" }) { onChange(c.copy(size = it, depth = it)) }
+    } else {
+        LabeledSlider("Largeur", c.size, 0.10f..0.80f, { "${(it * 100).roundToInt()} cm" }) { onChange(c.copy(size = it)) }
+        LabeledSlider("Profondeur", c.depth, 0.10f..0.80f, { "${(it * 100).roundToInt()} cm" }) { onChange(c.copy(depth = it)) }
+    }
+    LabeledSlider("Hauteur", c.h, 0.5f..6f, { "%.2f m".format(it) }) { onChange(c.copy(h = it)) }
     Text("Catégorie de poteau", fontSize = 12.sp)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         COL_PS.forEach { pr ->
@@ -356,19 +404,19 @@ fun ColumnPanel(c: Poteau, onChange: (Poteau) -> Unit) {
         Chip("Carré / rectangle", !c.round) { onChange(c.copy(round = false)) }
         Chip("Rond", c.round) { onChange(c.copy(round = true, depth = c.size)) }
     }
-    if (c.round) {
-        LabeledSlider("Diamètre", c.size, 0.10f..0.80f, { "${(it * 100).roundToInt()} cm" }) { onChange(c.copy(size = it, depth = it)) }
-    } else {
-        LabeledSlider("Largeur", c.size, 0.10f..0.80f, { "${(it * 100).roundToInt()} cm" }) { onChange(c.copy(size = it)) }
-        LabeledSlider("Profondeur", c.depth, 0.10f..0.80f, { "${(it * 100).roundToInt()} cm" }) { onChange(c.copy(depth = it)) }
-    }
-    LabeledSlider("Hauteur", c.h, 0.5f..6f, { "%.2f m".format(it) }) { onChange(c.copy(h = it)) }
     Text("Matériau", fontSize = 12.sp); MatRow(STRUCT_MATS, c.mat) { onChange(c.copy(mat = it)) }
     Text("Couleur", fontSize = 12.sp); TintRow(c.tint) { onChange(c.copy(tint = it)) }
 }
 
 @Composable
 fun OpeningPanel(o: Opening, onChange: (Opening) -> Unit) {
+    if (o.shape == OShape.ROUND) {
+        LabeledSlider("Diamètre", o.w, 0.3f..3f, { "%.2f m".format(it) }) { onChange(o.copy(w = it, h = it)) }
+    } else {
+        LabeledSlider("Largeur", o.w, 0.3f..4f, { "%.2f m".format(it) }) { onChange(o.copy(w = it)) }
+        LabeledSlider("Hauteur", o.h, 0.3f..3f, { "%.2f m".format(it) }) { onChange(o.copy(h = it)) }
+    }
+    if (o.type == OType.WINDOW || o.shape == OShape.ROUND) LabeledSlider("Allège", o.sill, 0f..2f, { "%.2f m".format(it) }) { onChange(o.copy(sill = it)) }
     Text("Dimensions courantes (normes)", fontSize = 12.sp)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         STD_OPENINGS.filter { it.type == o.type }.forEach { s ->
@@ -381,12 +429,6 @@ fun OpeningPanel(o: Opening, onChange: (Opening) -> Unit) {
             Chip(sh.label, o.shape == sh) { onChange(o.copy(shape = sh, h = if (sh == OShape.ROUND) o.w else o.h)) }
         }
     }
-    if (o.shape == OShape.ROUND) {
-        LabeledSlider("Diamètre", o.w, 0.3f..3f, { "%.2f m".format(it) }) { onChange(o.copy(w = it, h = it)) }
-    } else {
-        LabeledSlider("Largeur", o.w, 0.3f..4f, { "%.2f m".format(it) }) { onChange(o.copy(w = it)) }
-        LabeledSlider("Hauteur", o.h, 0.3f..3f, { "%.2f m".format(it) }) { onChange(o.copy(h = it)) }
-    }
     if (o.type == OType.DOOR) {
         Text("Ouverture de la porte", fontSize = 12.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -394,7 +436,6 @@ fun OpeningPanel(o: Opening, onChange: (Opening) -> Unit) {
             ToolBtn(Ico.FLIP, "Autre charnière", o.flipHinge, Modifier.width(112.dp)) { onChange(o.copy(flipHinge = !o.flipHinge)) }
         }
     }
-    if (o.type == OType.WINDOW || o.shape == OShape.ROUND) LabeledSlider("Allège", o.sill, 0f..2f, { "%.2f m".format(it) }) { onChange(o.copy(sill = it)) }
     Text("Matériau du cadre", fontSize = 12.sp); MatRow(FRAME_MATS, o.mat) { onChange(o.copy(mat = it)) }
     Text("Couleur", fontSize = 12.sp); TintRow(o.tint) { onChange(o.copy(tint = it)) }
 }
@@ -577,63 +618,102 @@ fun MultiPanel(p: Project) {
     }
 }
 
+/** Petit bouton rond-carré avec une icône seule (barre du panneau de réglages). */
+@Composable
+private fun MiniIcon(ico: Ico, color: Color, onClick: () -> Unit) {
+    Box(
+        Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(color).clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) { IconGlyph(ico, 20.dp, Color.White) }
+}
+
 @Composable
 fun PropsPanel(p: Project, tool: Tool, forme: Forme, onForme: (Forme) -> Unit) {
     val sel = p.sel
     if (sel == null && tool !in listOf(Tool.SELECT, Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.DECO, Tool.COLUMN, Tool.DOOR, Tool.WINDOW, Tool.STAIR, Tool.ENTRY, Tool.DUPLICATE, Tool.MEASURE)) return
     val ctxP = LocalContext.current
-    @Composable fun header(title: String, deletable: Boolean) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, Modifier.weight(1f), fontSize = 14.sp)
-            if (deletable) ToolBtn(Ico.COPY, "Copier", false, Modifier.width(72.dp)) {
-                Toast.makeText(ctxP, p.duplicateSelection(0.5f, 0.5f), Toast.LENGTH_SHORT).show()
-            }
-            if (deletable) Spacer(Modifier.width(6.dp))
-            if (deletable) ToolBtn(Ico.TRASH, "Supprimer", false, Modifier.width(84.dp), Color(0xFFD32F2F)) { p.deleteSel() }
-        }
+    var open by remember { mutableStateOf(true) }
+    var big by remember { mutableStateOf(false) }
+    val screenH = LocalConfiguration.current.screenHeightDp
+    // le panneau ne mange jamais plus d'un cinquième de l'écran (un peu plus de deux cinquièmes si on l'agrandit) : le plan reste visible
+    val maxH = maxOf(100f, screenH * (if (big) 0.42f else 0.20f)).dp
+
+    // titre court de la barre, indication sous la barre, et possibilité de copier / supprimer
+    var title = ""; var hint = ""; var deletable = false
+    when {
+        tool == Tool.DUPLICATE -> { title = "Dupliquer"; hint = "Copier des éléments" }
+        tool == Tool.MEASURE -> { title = "Mètre"; hint = "Mesurer sur le plan" }
+        p.multi.size >= 2 -> { title = "${p.multi.size} éléments choisis" }
+        sel is Sel.W -> { title = "Mur choisi"; deletable = true }
+        sel is Sel.O -> { title = if (p.openings.firstOrNull { it.id == sel.id }?.type == OType.DOOR) "Porte choisie" else "Fenêtre choisie"; deletable = true }
+        sel is Sel.C -> { title = "Poteau choisi"; deletable = true }
+        sel is Sel.S -> { title = p.slabs.firstOrNull { it.id == sel.id }?.let { if (it.name != "Dalle") it.name + " choisie" else "Dalle choisie" } ?: "Surface choisie"; deletable = true }
+        sel is Sel.D -> { title = "Objet choisi"; deletable = true }
+        sel is Sel.T -> { title = if (p.stairs.firstOrNull { it.id == sel.id }?.kind?.entry == true) "Marches d'entrée choisies" else "Escalier choisi"; deletable = true }
+        tool == Tool.SELECT -> { title = "Choisir" }
+        tool == Tool.WALL -> { title = "Mur"; hint = "Choisissez la forme puis tracez au doigt" }
+        tool == Tool.SLAB -> { title = "Dalle"; hint = "Choisissez la forme puis tracez" }
+        tool == Tool.SURFACE -> { title = "Gazon, tapis, sols"; hint = "Choisissez la forme puis tracez" }
+        tool == Tool.DECO -> { title = "Décoration"; hint = "Meubles, plantes, extérieur" }
+        tool == Tool.COLUMN -> { title = "Poteaux"; hint = "Style des nouveaux poteaux" }
+        tool == Tool.DOOR -> { title = "Portes"; hint = "Style des nouvelles portes" }
+        tool == Tool.WINDOW -> { title = "Fenêtres"; hint = "Style des nouvelles fenêtres" }
+        tool == Tool.STAIR -> { title = "Escalier"; hint = "Choisissez le type, puis touchez le plan" }
+        tool == Tool.ENTRY -> { title = "Marches d'entrée"; hint = "Touchez le plan près d'une porte, elles se calent contre le mur" }
     }
-    Column(Modifier.fillMaxWidth().heightIn(max = 230.dp).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp)) {
+
+    // barre du panneau : toujours visible, très mince
+    Row(
+        Modifier.fillMaxWidth().background(Color(0xFFEEF1F6)).padding(horizontal = 10.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(title, Modifier.weight(1f), fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        if (deletable) {
+            MiniIcon(Ico.COPY, Color(0xFF0D2A6B)) { Toast.makeText(ctxP, p.duplicateSelection(0.5f, 0.5f), Toast.LENGTH_SHORT).show() }
+            MiniIcon(Ico.TRASH, Color(0xFFD32F2F)) { p.deleteSel() }
+        }
+        if (open) {
+            Chip(if (big) "Plus petit" else "Agrandir", false) { big = !big }
+        }
+        Chip(if (open) "Réduire" else "Afficher", open) { open = !open }
+    }
+    if (!open) return
+    Column(Modifier.fillMaxWidth().heightIn(max = maxH).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 2.dp)) {
+        if (hint.isNotEmpty()) Text(hint, fontSize = 12.sp, color = Color(0xFF455A64))
         if (tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE) AddSubRow(p)
         when {
-            tool == Tool.DUPLICATE -> { header("Dupliquer : copier des éléments", false); DuplicatePanel(p) }
-            tool == Tool.MEASURE -> { header("Mètre : mesurer sur le plan", false); MeasurePanel(p) }
+            tool == Tool.DUPLICATE -> DuplicatePanel(p)
+            tool == Tool.MEASURE -> MeasurePanel(p)
             p.multi.size >= 2 -> MultiPanel(p)
-            sel is Sel.W -> p.walls.firstOrNull { it.id == sel.id }?.let { wl ->
-                header("Mur sélectionné", true); WallPanel(wl, p) { n -> p.updateWall(n) }
-            }
-            sel is Sel.O -> p.openings.firstOrNull { it.id == sel.id }?.let { header(if (it.type == OType.DOOR) "Porte sélectionnée" else "Fenêtre sélectionnée", true); OpeningPanel(it) { n -> p.updateOpening(n) } }
-            sel is Sel.C -> p.columns.firstOrNull { it.id == sel.id }?.let { header("Poteau sélectionné", true); ColumnPanel(it) { n -> p.updateColumn(n) } }
-            sel is Sel.S -> p.slabs.firstOrNull { it.id == sel.id }?.let { header(if (it.name != "Dalle") it.name + " (surface) sélectionnée" else "Dalle sélectionnée", true); SlabPanel(it, p) { n -> p.updateSlab(n) } }
-            sel is Sel.D -> p.decos.firstOrNull { it.id == sel.id }?.let { header("Objet sélectionné", true); DecoPanel(it, p) { n -> p.updateDeco(n) } }
-            sel is Sel.T -> p.stairs.firstOrNull { it.id == sel.id }?.let {
-                header(if (it.kind.entry) "Marches d'entrée sélectionnées" else "Escalier sélectionné", true); StairPanel(it) { n -> p.updateStair(n) }
-            }
+            sel is Sel.W -> p.walls.firstOrNull { it.id == sel.id }?.let { wl -> WallPanel(wl, p) { n -> p.updateWall(n) } }
+            sel is Sel.O -> p.openings.firstOrNull { it.id == sel.id }?.let { OpeningPanel(it) { n -> p.updateOpening(n) } }
+            sel is Sel.C -> p.columns.firstOrNull { it.id == sel.id }?.let { ColumnPanel(it) { n -> p.updateColumn(n) } }
+            sel is Sel.S -> p.slabs.firstOrNull { it.id == sel.id }?.let { SlabPanel(it, p) { n -> p.updateSlab(n) } }
+            sel is Sel.D -> p.decos.firstOrNull { it.id == sel.id }?.let { DecoPanel(it, p) { n -> p.updateDeco(n) } }
+            sel is Sel.T -> p.stairs.firstOrNull { it.id == sel.id }?.let { StairPanel(it) { n -> p.updateStair(n) } }
             tool == Tool.SELECT -> SelectHint(p)
             tool == Tool.WALL -> {
-                header("Mur : choisissez la forme puis tracez au doigt", false)
                 FormeRow(forme, Forme.values().toList(), onForme)
                 Chip("Équerre auto 90° : " + (if (p.squareOn) "oui" else "non"), p.squareOn) { p.squareOn = !p.squareOn }
                 ShapeSizeRow(p, tool, forme)
                 WallPanel(p.tplWall) { p.tplWall = it }
             }
             tool == Tool.SLAB -> {
-                header("Dalle : choisissez la forme puis tracez", false)
                 FormeRow(forme, Forme.values().filter { it != Forme.LINE }, onForme)
                 ShapeSizeRow(p, tool, forme)
                 SlabPanel(p.tplSlab) { p.tplSlab = it }
             }
             tool == Tool.SURFACE -> {
-                header("Gazon, tapis, sols : choisissez la forme puis tracez", false)
                 FormeRow(forme, Forme.values().filter { it != Forme.LINE }, onForme)
                 ShapeSizeRow(p, tool, forme)
                 SlabPanel(p.tplSurf) { p.tplSurf = it }
             }
-            tool == Tool.DECO -> { header("Décoration : meubles, plantes, extérieur", false); DecoCatalog(p) }
-            tool == Tool.COLUMN -> { header("Style des nouveaux poteaux", false); ColumnPanel(p.tplCol) { p.tplCol = it } }
-            tool == Tool.DOOR -> { header("Style des nouvelles portes", false); OpeningPanel(p.tplDoor) { p.tplDoor = it } }
-            tool == Tool.WINDOW -> { header("Style des nouvelles fenêtres", false); OpeningPanel(p.tplWin) { p.tplWin = it } }
-            tool == Tool.STAIR -> { header("Escalier : choisissez le type, puis touchez le plan", false); StairPanel(p.tplStair) { p.tplStair = it } }
-            tool == Tool.ENTRY -> { header("Marches d'entrée : touchez le plan près d'une porte, elles se calent contre le mur", false); StairPanel(p.tplEntry) { p.tplEntry = it } }
+            tool == Tool.DECO -> DecoCatalog(p)
+            tool == Tool.COLUMN -> ColumnPanel(p.tplCol) { p.tplCol = it }
+            tool == Tool.DOOR -> OpeningPanel(p.tplDoor) { p.tplDoor = it }
+            tool == Tool.WINDOW -> OpeningPanel(p.tplWin) { p.tplWin = it }
+            tool == Tool.STAIR -> StairPanel(p.tplStair) { p.tplStair = it }
+            tool == Tool.ENTRY -> StairPanel(p.tplEntry) { p.tplEntry = it }
         }
     }
 }
@@ -684,7 +764,7 @@ fun StairPanel(st: Stair, onChange: (Stair) -> Unit) {
 fun RoofPanel(p: Project) {
     val r = p.roof
     fun upd(n: Roof) { p.roof = n.copy(enabled = true) }
-    Column(Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()).padding(12.dp)) {
+    Column(Modifier.fillMaxWidth().heightIn(max = maxOf(140f, LocalConfiguration.current.screenHeightDp * 0.30f).dp).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Afficher le toit", Modifier.weight(1f)); Switch(checked = r.enabled, onCheckedChange = { p.roof = r.copy(enabled = it) })
         }
@@ -742,6 +822,10 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             ToolBtn(Ico.UNDO, "Retour", false, Modifier.weight(1f)) { project.undo() }
+            ToolBtn(Ico.REDO, "Rétablir", false, Modifier.weight(1f)) {
+                if (project.canRedo) project.redo()
+                else Toast.makeText(ctx, "Rien à rétablir : « Retour » n'a rien annulé", Toast.LENGTH_SHORT).show()
+            }
             ToolBtn(Ico.TRASH, "Supprimer", false, Modifier.weight(1f), Color(0xFFD32F2F)) {
                 if (project.sel != null) project.deleteSel()
                 else Toast.makeText(ctx, "Avec l'outil Choisir, touchez un élément du plan, puis appuyez sur Supprimer", Toast.LENGTH_LONG).show()
@@ -756,7 +840,9 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                     val imgDir = "Images/ConceptionDePlan/$projName"
                     val docDir = "Téléchargements/ConceptionDePlan/$projName"
                     DropdownMenuItem(text = { Text("Plan 2D (image)") }, onClick = {
-                        menu = false; toast(Export.savePng(ctx, Export.planBitmap(project), "plan2d", projName), imgDir)
+                        menu = false
+                        val lvs = Export.usedLevels(project)
+                        toast(lvs.all { k -> Export.savePng(ctx, Export.planBitmap(project, k, lvs.size > 1), if (lvs.size > 1) "plan2d_niveau$k" else "plan2d", projName) }, imgDir)
                     })
                     DropdownMenuItem(text = { Text("Plan 2D (PDF)") }, onClick = {
                         menu = false; toast(Export.savePdf(ctx, project, yaw, pitch, zoom, projName, true), docDir)
@@ -777,7 +863,7 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(Ico.PLAN2D to "Plan 2D", Ico.CUBE to "Vue 3D", Ico.FACADE to "Façades", Ico.ROOF to "Toit", Ico.IMAGE to "Image").forEachIndexed { i, t ->
                 ToolBtn(t.first, t.second, tab == i, Modifier.weight(1f)) { tab = i; project.sel = null; project.healJunctions() }
             }

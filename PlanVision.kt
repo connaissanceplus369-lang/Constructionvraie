@@ -1,6 +1,9 @@
 package com.archiplan
 
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -49,9 +52,133 @@ class PlanScan(
     }
 }
 
+/** Image redressée : pixels, taille et angle corrigé (en degrés). */
+class Straightened(val px: IntArray, val w: Int, val h: Int, val angle: Float)
+
 object PlanVision {
     private class Comp(val x0: Int, val y0: Int, val x1: Int, val y1: Int, val area: Int)
     private class Piece(val a: Float, val b: Float, val c: Float, val t: Float)
+
+
+    // ------------------------------------------------------------------ photo penchée
+    /**
+     * Une photo de plan n'est presque jamais parfaitement droite : les murs inclinés se coupent en petits morceaux.
+     * On cherche l'angle (±15°) pour lequel les traits sombres s'alignent le mieux en lignes et en colonnes,
+     * puis on tourne l'image. Renvoie null si l'image est déjà droite.
+     */
+    fun straighten(px: IntArray, w: Int, h: Int): Straightened? {
+        val n = w * h
+        if (w < 80 || h < 80 || px.size < n) return null
+        val step = max(1, max(w, h) / 420)
+        var cnt = 0
+        val xs = FloatArray((w / step + 1) * (h / step + 1)); val ys = FloatArray(xs.size)
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val c = px[y * w + x]
+                val r = (c shr 16) and 255; val g = (c shr 8) and 255; val b = c and 255
+                val l = (299 * r + 587 * g + 114 * b) / 1000
+                val sat = max(r, max(g, b)) - min(r, min(g, b))
+                if ((l < 145 && sat < 75) || (l < 125 && b - r >= 40 && b >= g + 15)) { xs[cnt] = x - w / 2f; ys[cnt] = y - h / 2f; cnt++ }
+                x += step
+            }
+            y += step
+        }
+        if (cnt < 200) return null
+        val diag = Math.sqrt((w.toDouble() * w + h.toDouble() * h)).toInt() / step + 4
+        val hx = IntArray(diag * 2 + 2); val hy = IntArray(diag * 2 + 2)
+        fun score(deg: Double): Double {
+            java.util.Arrays.fill(hx, 0); java.util.Arrays.fill(hy, 0)
+            val rad = Math.toRadians(deg); val c = Math.cos(rad).toFloat(); val s = Math.sin(rad).toFloat()
+            for (i in 0 until cnt) {
+                val xr = xs[i] * c - ys[i] * s; val yr = xs[i] * s + ys[i] * c
+                hx[(xr / step).toInt() + diag]++; hy[(yr / step).toInt() + diag]++
+            }
+            var sc = 0.0
+            for (i in hx.indices) { sc += hx[i].toDouble() * hx[i]; sc += hy[i].toDouble() * hy[i] }
+            return sc
+        }
+        val s0 = score(0.0)
+        var best = 0.0; var bs = s0
+        var a = -15.0
+        while (a <= 15.0001) { val v = score(a); if (v > bs) { bs = v; best = a }; a += 1.0 }
+        var a2 = best - 1.0
+        val c0 = best
+        while (a2 <= c0 + 1.0001) { val v = score(a2); if (v > bs) { bs = v; best = a2 }; a2 += 0.1 }
+        if (abs(best) < 0.3 || bs < s0 * 1.05) return null
+        // rotation de l'image, sur une toile agrandie pour ne rien couper
+        val rad = Math.toRadians(best); val c = cos(rad); val s = sin(rad)
+        val nw = ceil(abs(w * c) + abs(h * s)).toInt(); val nh = ceil(abs(w * s) + abs(h * c)).toInt()
+        if (nw.toLong() * nh > 3_600_000L) return null
+        val out = IntArray(nw * nh)
+        val cx = w / 2.0; val cy = h / 2.0; val ncx = nw / 2.0; val ncy = nh / 2.0
+        for (Y in 0 until nh) {
+            val v = Y - ncy
+            for (X in 0 until nw) {
+                val u = X - ncx
+                val sx = u * c + v * s + cx; val sy = -u * s + v * c + cy
+                val x0 = Math.floor(sx).toInt(); val y0 = Math.floor(sy).toInt()
+                if (x0 < 0 || y0 < 0 || x0 + 1 >= w || y0 + 1 >= h) { out[Y * nw + X] = -1; continue }
+                val fx = (sx - x0).toFloat(); val fy = (sy - y0).toFloat()
+                val p00 = px[y0 * w + x0]; val p10 = px[y0 * w + x0 + 1]; val p01 = px[(y0 + 1) * w + x0]; val p11 = px[(y0 + 1) * w + x0 + 1]
+                var res = 0xFF shl 24
+                for (sh in intArrayOf(16, 8, 0)) {
+                    val v00 = (p00 shr sh) and 255; val v10 = (p10 shr sh) and 255; val v01 = (p01 shr sh) and 255; val v11 = (p11 shr sh) and 255
+                    val v = (v00 * (1 - fx) + v10 * fx) * (1 - fy) + (v01 * (1 - fx) + v11 * fx) * fy
+                    res = res or (v.toInt().coerceIn(0, 255) shl sh)
+                }
+                out[Y * nw + X] = res
+            }
+        }
+        return Straightened(out, nw, nh, best.toFloat())
+    }
+
+    // ------------------------------------------------------------------ murs propres
+    /**
+     * Un dessin à la main dépasse aux angles et s'arrête avant les murs : on remet de l'ordre.
+     * 1) deux traits presque confondus ne font qu'une ligne ; 2) chaque bout posé sur un mur perpendiculaire
+     * s'arrête exactement sur l'axe de ce mur (angle fermé, T net, pas de bout qui dépasse).
+     */
+    private fun regularizeWalls(ws: List<ScanWall>, thick: Float) {
+        val n = ws.size
+        // 1) lignes parallèles confondues
+        val par = IntArray(n) { it }
+        fun find(x: Int): Int { var r = x; while (par[r] != r) r = par[r]; return r }
+        for (i in 0 until n) for (j in i + 1 until n) {
+            val p = ws[i]; val q = ws[j]
+            if (p.horizontal != q.horizontal) continue
+            if (abs(p.c - q.c) > 0.7f * thick) continue
+            val gap = max(p.a, q.a) - min(p.b, q.b)
+            if (gap > 6f * thick) continue
+            par[find(i)] = find(j)
+        }
+        val sum = FloatArray(n); val len = FloatArray(n)
+        for (i in 0 until n) { val r = find(i); val l = max(1f, ws[i].b - ws[i].a); sum[r] += ws[i].c * l; len[r] += l }
+        for (i in 0 until n) { val r = find(i); ws[i].c = sum[r] / len[r] }
+        // 2) bouts posés sur un mur perpendiculaire
+        val tol = 2.4f * thick
+        for (i in 0 until n) {
+            val w = ws[i]
+            for (end in 0..1) {
+                val e = if (end == 0) w.a else w.b
+                var best = -1; var bd = Float.MAX_VALUE
+                for (k in 0 until n) {
+                    val p = ws[k]
+                    if (k == i || p.horizontal == w.horizontal) continue
+                    val d = abs(p.c - e)
+                    if (d > tol || d >= bd) continue
+                    if (w.c < p.a - tol || w.c > p.b + tol) continue
+                    best = k; bd = d
+                }
+                if (best >= 0) {
+                    val nv = ws[best].c
+                    val na = if (end == 0) nv else w.a; val nb = if (end == 1) nv else w.b
+                    if (nb - na >= 1.5f * thick) { w.a = na; w.b = nb }
+                }
+            }
+        }
+    }
 
     // ------------------------------------------------------------------ morphologie 1D (rapide, par sommes cumulées)
     /** Dilatation (dilate=true) ou érosion d'un masque sur une fenêtre de rayon r, horizontale ou verticale. */
@@ -169,26 +296,109 @@ object PlanVision {
                 }
             }
         }
+        // épaisseurs de murs pleins : on cherche les deux épaisseurs les plus fréquentes (murs porteurs / cloisons)
+        val lo = max(5, (maxSide * 0.006f).toInt())
+        fun sc(t: Int): Int = solid[t - 1] + 2 * solid[t] + solid[t + 1]
+        var bestT = 0; var bestS = 0
+        for (t in lo..maxD) { val v = sc(t); if (v > bestS) { bestS = v; bestT = t } }
         // pic de la distance entre deux traits (mur creux)
         var bestD = 0; var bestV = 0
         for (d in 4..maxD - 1) {
             val v = pair[d - 1] + 2 * pair[d] + pair[d + 1]
             if (v > bestV) { bestV = v; bestD = d }
         }
-        if (bestD > 0 && bestV >= maxSide) {
+        // les traits de vitrage d'une fenêtre (3 traits rapprochés) imitent un mur creux : un mur plein bien présent l'emporte
+        if (bestD > 0 && bestV >= maxSide && (bestD > bestT || bestV * 2 > bestS * 3)) {
             var lt = 2; var lv2 = 0
             for (t in 1..min(8, bestD - 1)) if (solid[t] > lv2) { lv2 = solid[t]; lt = t }
-            return floatArrayOf(bestD.toFloat(), lt.toFloat())
+            return floatArrayOf(bestD.toFloat(), lt.toFloat(), 0f)
         }
         // mur plein : épaisseur du trait le plus fréquent (au-delà d'un simple trait fin)
-        var bestT = 0; var bestS = 0
-        val lo = max(5, (maxSide * 0.006f).toInt())
-        for (t in lo..maxD) if (solid[t] > bestS) { bestS = solid[t]; bestT = t }
-        if (bestT > 0 && bestS >= maxSide / 2) return floatArrayOf(bestT.toFloat(), 0f)
-        return floatArrayOf(max(6f, maxSide * 0.012f), 2f)
+        if (bestT > 0 && bestS >= maxSide / 2) {
+            // seconde épaisseur (cloisons plus fines que les murs porteurs, ou l'inverse)
+            var t2 = 0; var s2 = 0
+            val gapT = max(3, (0.3f * bestT).roundToInt())
+            for (t in lo..maxD) {
+                if (abs(t - bestT) < gapT) continue
+                val v = sc(t)
+                if (v > s2) { s2 = v; t2 = t }
+            }
+            if (t2 > 0 && s2 >= bestS * 0.15f && s2 >= maxSide * 0.35f) {
+                return floatArrayOf(max(bestT, t2).toFloat(), 0f, min(bestT, t2).toFloat())
+            }
+            return floatArrayOf(bestT.toFloat(), 0f, 0f)
+        }
+        return floatArrayOf(max(6f, maxSide * 0.012f), 2f, 0f)
     }
 
     private fun odd(v: Int): Int = if (v % 2 == 0) v + 1 else v
+
+    /** Efface de `dark` les grands aplats pleins (bandeau noir d'une capture, ombre, logo) : ce ne sont pas des murs. */
+    private fun removeBigBlobs(dark: BooleanArray, w: Int, h: Int, maxSide: Int) {
+        val k = odd(max(31, (0.03f * maxSide).roundToInt()))
+        val big = opening(opening(dark, w, h, k, true), w, h, k, false)
+        var any = false
+        for (v in big) if (v) { any = true; break }
+        if (!any) return
+        val grown = dilateBox(big, w, h, 3)
+        for (c in components(big, w, h)) {
+            val bw = c.x1 - c.x0 + 1; val bh = c.y1 - c.y0 + 1
+            if (min(bw, bh) < k || c.area < 0.8f * bw * bh) continue
+            for (y in max(0, c.y0 - 3)..min(h - 1, c.y1 + 3)) for (x in max(0, c.x0 - 3)..min(w - 1, c.x1 + 3)) {
+                val i = y * w + x
+                if (grown[i]) dark[i] = false
+            }
+        }
+    }
+
+    /**
+     * Zone du plan dans une image (capture d'écran avec barres, feuille posée sur une table, grandes marges) : [x0, y0, x1, y1].
+     * Retourne null quand le plan occupe déjà presque toute l'image.
+     */
+    fun contentBox(px: IntArray, w: Int, h: Int): IntArray? {
+        val n = w * h
+        if (w < 120 || h < 120 || px.size < n) return null
+        val maxSide = max(w, h)
+        val dark = BooleanArray(n)
+        for (i in 0 until n) {
+            val c = px[i]
+            val al = (c ushr 24) and 255
+            var r = (c shr 16) and 255; var g = (c shr 8) and 255; var b = c and 255
+            if (al < 255) { r = (r * al + 255 * (255 - al)) / 255; g = (g * al + 255 * (255 - al)) / 255; b = (b * al + 255 * (255 - al)) / 255 }
+            val l = (299 * r + 587 * g + 114 * b) / 1000
+            val sat = max(r, max(g, b)) - min(r, min(g, b))
+            dark[i] = (l < 145 && sat < 75) || (l < 125 && b - r >= 40 && b >= g + 15)
+        }
+        removeBigBlobs(dark, w, h, maxSide)
+        val minRun = max(12, (maxSide * 0.016f).roundToInt())
+        val lh = longRuns(dark, w, h, minRun, true)
+        val lv = longRuns(dark, w, h, minRun, false)
+        val lines = BooleanArray(n) { lh[it] || lv[it] }
+        val grown = dilateBox(lines, w, h, max(6, (0.02f * maxSide).roundToInt()))
+        val comps = components(grown, w, h)
+        if (comps.isEmpty()) return null
+        // masse de traits de chaque ensemble : on garde les ensembles importants (le plan et ses annexes)
+        val mass = LongArray(comps.size)
+        for ((ci, c) in comps.withIndex()) {
+            var m = 0L
+            for (y in c.y0..c.y1) for (x in c.x0..c.x1) if (lines[y * w + x]) m++
+            mass[ci] = m
+        }
+        val best = mass.max()
+        if (best < 3L * minRun) return null
+        var x0 = w; var y0 = h; var x1 = -1; var y1 = -1
+        for ((ci, c) in comps.withIndex()) {
+            if (mass[ci] < 0.15f * best) continue
+            x0 = min(x0, c.x0); y0 = min(y0, c.y0); x1 = max(x1, c.x1); y1 = max(y1, c.y1)
+        }
+        if (x1 < 0) return null
+        // le plan occupe déjà presque toute l'image : rien à recadrer
+        if ((x1 - x0 + 1) >= 0.7f * w && (y1 - y0 + 1) >= 0.7f * h) return null
+        val pad = max(12, (0.03f * max(x1 - x0, y1 - y0)).roundToInt())
+        x0 = max(0, x0 - pad); y0 = max(0, y0 - pad); x1 = min(w - 1, x1 + pad); y1 = min(h - 1, y1 + pad)
+        if ((x1 - x0 + 1) >= 0.92f * w && (y1 - y0 + 1) >= 0.92f * h) return null
+        return intArrayOf(x0, y0, x1, y1)
+    }
 
     // ------------------------------------------------------------------ analyse complète
     /** px : pixels ARGB, w x h. Retourne null si l'image est trop petite ou si aucun mur n'est reconnu. */
@@ -222,6 +432,9 @@ object PlanVision {
             reddish[i] = (r - g >= 12) && (r - b >= 12) && abs(g - b) <= (r - g) / 2 + 4 && l < 240
         }
 
+        // grands aplats sombres (bandeau d'une capture d'écran, ombre, logo) : ce ne sont pas des murs
+        removeBigBlobs(dark, w, h, maxSide)
+
         // niveau du papier : le quadrillage (gris clair) n'est pas du dessin
         val samples = IntArray(n / 7 + 1)
         var ns = 0
@@ -239,11 +452,12 @@ object PlanVision {
 
         // 3) épaisseur des murs
         val est = estimateThickness(lh, lv, w, h)
-        val thick = est[0]
+        val thickMain = est[0]                         // épaisseur des murs les plus épais
         val lineT = est[1]
+        val thick = if (est[2] > 0f) est[2] else thickMain   // échelle de détection : la plus fine, pour garder aussi les cloisons
         if (lineT == 0f) {
             // murs pleins : un trait doit être nettement plus long que l'épaisseur, sinon un mur vertical serait pris pour un trait horizontal
-            val longer = max(minRun, (1.6f * thick).roundToInt())
+            val longer = max(minRun, (1.6f * thickMain).roundToInt())
             lh = longRuns(dark, w, h, longer, true)
             lv = longRuns(dark, w, h, longer, false)
         }
@@ -263,7 +477,7 @@ object PlanVision {
         val walls = ArrayList<ScanWall>()
         val rawOpenings = ArrayList<IntArray>()          // [mur, indexOuverture]
         val openFrom = ArrayList<Float>(); val openTo = ArrayList<Float>(); val openWin = ArrayList<Boolean>()
-        val gapMax = 16f * thick
+        val gapMax = 16f * thickMain
         for (horiz in listOf(true, false)) {
             val list = (if (horiz) hp else vp).sortedBy { it.c }
             var i = 0
@@ -333,7 +547,7 @@ object PlanVision {
             if (keepC.any { !it }) { val r = compact(allWalls, openings, keepC); allWalls = r.first; openings = r.second }
         }
         // 6c) un mur ne se prolonge pas par un trait fin (ligne de cote, contour de véranda)
-        refineWalls(allWalls, dark, w, h, bandT0, thick)
+        refineWalls(allWalls, dark, w, h, bandT0, thick, est[2] > 0f)
         openings = openings.mapNotNull { o ->
             val wl = allWalls[o.wall]
             val f = max(o.from, wl.a); val t = min(o.to, wl.b)
@@ -514,7 +728,14 @@ object PlanVision {
             items.add(ScanBox((c.x0 + 2).toFloat(), (c.y0 + 2).toFloat(), (c.x1 - 1).toFloat(), (c.y1 - 1).toFloat(), false, parts))
         }
         if (items.size > 40) items.clear()          // trame de papier ou photo bruitée : pas de meubles fiables
-        return PlanScan(w, h, thick, allWalls, openings, columns, items, inkPlan)
+        regularizeWalls(allWalls, thick)
+        // les ouvertures restent à leur place, mais dans les limites de leur mur
+        val openingsFinal = openings.mapNotNull { o ->
+            val wl = allWalls[o.wall]
+            val f = max(o.from, wl.a); val t = min(o.to, wl.b)
+            if (t - f < 0.8f * thick) null else ScanOpening(o.wall, f, t, o.window)
+        }
+        return PlanScan(w, h, thick, allWalls, openingsFinal, columns, items, inkPlan)
     }
 
     /** Nombre de zones vides entièrement entourées de traits (cases) dans un rectangle : sépare une table entourée de chaises d'un lit. */
@@ -578,11 +799,13 @@ object PlanVision {
      * Affine chaque mur : axe réel (médiane des milieux de coupe) et extrémités.
      * Un mur se termine là où il perd son épaisseur : un trait fin dans le prolongement (cote, contour de véranda) est retiré.
      */
-    private fun refineWalls(walls: List<ScanWall>, dark: BooleanArray, w: Int, h: Int, bandT: Float, thick: Float) {
-        val half = (0.9f * bandT).roundToInt() + 2
-        val need = 0.6f * bandT
+    private fun refineWalls(walls: List<ScanWall>, dark: BooleanArray, w: Int, h: Int, bandT0: Float, thick: Float, perWall: Boolean) {
         val runL = max(32, (3.5f * thick).roundToInt())
         for (wl in walls) {
+            // un mur plus épais que l'échelle de détection (murs porteurs / cloisons) est mesuré à sa propre épaisseur
+            val bandT = if (perWall) max(bandT0, wl.t + (bandT0 - thick)) else bandT0
+            val half = (0.9f * bandT).roundToInt() + 2
+            val need = 0.6f * bandT
             val a0 = wl.a.toInt(); val a1 = wl.b.toInt()
             val n = a1 - a0 + 1
             if (n < 8) continue
@@ -606,7 +829,7 @@ object PlanVision {
                 val ts = ArrayList<Int>()
                 for (k in 0 until n) if (sp[k] >= need && sp[k] <= 1.6f * bandT) ts.add(sp[k])
                 ts.sort()
-                wl.t = max(0.5f * thick, ts[ts.size / 2] - (bandT - thick))
+                wl.t = max(0.5f * thick, ts[ts.size / 2] - (bandT0 - thick))
             }
             // suivi du centre : milieux mesurés (là où le trait a l'épaisseur d'un mur), comblés puis lissés par une médiane glissante
             run {
@@ -700,7 +923,7 @@ object PlanVision {
             var ink = false
             for (cc in c0..c1) {
                 val idx = if (horizontal) cc * w + a else a * w + cc
-                if (if (useDark) dark[idx] else lum[idx] < thr) { ink = true; break }
+                if (if (useDark) (dark[idx] || lum[idx] < 185) else lum[idx] < thr) { ink = true; break }
             }
             if (ink) cnt++
         }

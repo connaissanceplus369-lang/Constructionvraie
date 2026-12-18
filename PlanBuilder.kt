@@ -29,6 +29,7 @@ class BuiltPlan(
 
 object PlanBuilder {
     private fun r2(v: Float) = (v * 100).roundToInt() / 100f
+    private fun r5(v: Float) = (v * 20).roundToInt() / 20f
 
     /** Largeur et profondeur de la construction en pixels (faces extérieures des murs). */
     fun sizePx(scan: PlanScan): FloatArray {
@@ -96,14 +97,17 @@ object PlanBuilder {
         if (withItems) for (c in scan.items) { mx = min(mx, c.x0); my = min(my, c.y0) }
         fun px(v: Float) = r2(baseX + (v - mx) * scale)
         fun py(v: Float) = r2(baseY + (v - my) * scale)
+        // murs au demi-décimètre près : les angles se ferment et les murs parallèles restent alignés
+        fun qx(v: Float) = r5(baseX + (v - mx) * scale)
+        fun qy(v: Float) = r5(baseY + (v - my) * scale)
 
         val walls = ArrayList<BuiltWall>()
         for (w in scan.walls) {
             // épaisseur dominante pour tous les murs de même épaisseur apparente ; sinon épaisseur propre, arrondie à 5 cm
             val own = if (w.t / scan.thick in 0.75f..1.3f) scan.thick else w.t
             val t = min(0.40f, max(0.10f, (own * scale / 0.05f).roundToInt() * 0.05f))
-            if (w.horizontal) walls.add(BuiltWall(px(w.a), py(w.c), px(w.b), py(w.c), t))
-            else walls.add(BuiltWall(px(w.c), py(w.a), px(w.c), py(w.b), t))
+            if (w.horizontal) walls.add(BuiltWall(qx(w.a), qy(w.c), qx(w.b), qy(w.c), t))
+            else walls.add(BuiltWall(qx(w.c), qy(w.a), qx(w.c), qy(w.b), t))
         }
 
         val openings = ArrayList<BuiltOpening>()

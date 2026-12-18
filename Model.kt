@@ -261,13 +261,18 @@ class Project {
     private val history = ArrayDeque<Snap>()
     private var nextId = 1L
 
+    private val future = ArrayDeque<Snap>()
+    val canRedo: Boolean get() = future.isNotEmpty()
+
+    private fun current() = Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList(), decos.toList(), stairs.toList())
+
     private fun snapshot() {
-        history.addLast(Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList(), decos.toList(), stairs.toList()))
+        history.addLast(current())
         if (history.size > 50) history.removeFirst()
+        future.clear()
     }
 
-    fun undo() {
-        val s = history.removeLastOrNull() ?: return
+    private fun restore(s: Snap) {
         walls.clear(); walls.addAll(s.walls)
         openings.clear(); openings.addAll(s.openings)
         columns.clear(); columns.addAll(s.columns)
@@ -275,6 +280,20 @@ class Project {
         decos.clear(); decos.addAll(s.decos)
         stairs.clear(); stairs.addAll(s.stairs)
         sel = null
+    }
+
+    /** Retour : annule la dernière modification. */
+    fun undo() {
+        val s = history.removeLastOrNull() ?: return
+        future.addLast(current())
+        restore(s)
+    }
+
+    /** Rétablir : refait ce que « Retour » vient d'annuler. */
+    fun redo() {
+        val s = future.removeLastOrNull() ?: return
+        history.addLast(current())
+        restore(s)
     }
 
     fun addWall(w: Wall) {
@@ -1238,7 +1257,7 @@ class Project {
 
     fun fromJson(txt: String) {
         val root = JSONObject(txt)
-        walls.clear(); openings.clear(); columns.clear(); slabs.clear(); decos.clear(); stairs.clear(); history.clear(); multi = emptyList()
+        walls.clear(); openings.clear(); columns.clear(); slabs.clear(); decos.clear(); stairs.clear(); history.clear(); future.clear(); multi = emptyList()
         var maxId = 0L
         root.optJSONArray("walls")?.let { a ->
             for (i in 0 until a.length()) {

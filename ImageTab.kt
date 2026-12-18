@@ -33,6 +33,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,6 +103,7 @@ fun ImageTab(project: Project, projName: String, onBuilt: () -> Unit) {
     var wallTxt by remember(current) { mutableStateOf("") }
     var withItems by remember(current) { mutableStateOf(true) }
     var box by remember { mutableStateOf(IntSize.Zero) }
+    var tilt by remember(current) { mutableFloatStateOf(0f) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -119,20 +121,46 @@ fun ImageTab(project: Project, projName: String, onBuilt: () -> Unit) {
         busy = true; failed = false
         Thread {
             var out: Pair<Bitmap, PlanScan>? = null
+            var angle = 0f
             try {
                 val longest = max(src.width, src.height).toFloat()
                 val k = min(1200f / longest, 2.5f)
                 val w = max(1, (src.width * k).roundToInt()); val h = max(1, (src.height * k).roundToInt())
-                val sb = Bitmap.createScaledBitmap(src, w, h, true)
-                val px = IntArray(w * h)
+                var sb = Bitmap.createScaledBitmap(src, w, h, true)
+                var pw = w; var ph = h
+                var px = IntArray(w * h)
                 sb.getPixels(px, 0, w, 0, 0, w, h)
-                val sc = PlanVision.analyse(px, w, h)
+                // capture d'écran avec des barres, grandes marges : on ne garde que la zone du plan, reprise sur l'image d'origine pour rester nette
+                val box = PlanVision.contentBox(px, pw, ph)
+                if (box != null) {
+                    val sx = src.width / w.toFloat(); val sy = src.height / h.toFloat()
+                    val cx0 = (box[0] * sx).toInt().coerceIn(0, src.width - 2)
+                    val cy0 = (box[1] * sy).toInt().coerceIn(0, src.height - 2)
+                    val cx1 = ((box[2] + 1) * sx).toInt().coerceIn(cx0 + 1, src.width)
+                    val cy1 = ((box[3] + 1) * sy).toInt().coerceIn(cy0 + 1, src.height)
+                    val cw = cx1 - cx0; val ch = cy1 - cy0
+                    val sub = Bitmap.createBitmap(src, cx0, cy0, cw, ch)
+                    val k2 = min(1200f / max(cw, ch).toFloat(), 2.5f)
+                    pw = max(1, (cw * k2).roundToInt()); ph = max(1, (ch * k2).roundToInt())
+                    sb = Bitmap.createScaledBitmap(sub, pw, ph, true)
+                    px = IntArray(pw * ph)
+                    sb.getPixels(px, 0, pw, 0, 0, pw, ph)
+                }
+                // un plan photographié un peu de travers est d'abord remis d'aplomb
+                val st = PlanVision.straighten(px, pw, ph)
+                if (st != null) {
+                    px = st.px; pw = st.w; ph = st.h
+                    sb = Bitmap.createBitmap(px, pw, ph, Bitmap.Config.ARGB_8888)
+                    angle = st.angle
+                }
+                val sc = PlanVision.analyse(px, pw, ph)
                 if (sc != null) out = sb to sc
             } catch (e: Throwable) { }
             Handler(Looper.getMainLooper()).post {
                 busy = false
                 val r = out
                 scanned = r
+                tilt = angle
                 failed = r == null
                 if (r != null) {
                     val sc = r.second
@@ -272,6 +300,9 @@ fun ImageTab(project: Project, projName: String, onBuilt: () -> Unit) {
                     plur(nWin, "fenêtre", "fenêtres") + ", " + plur(sc.columns.size, "poteau", "poteaux") + ", " + plur(sc.items.size, "meuble", "meubles") + ".",
                 fontSize = 14.sp, fontWeight = FontWeight.Bold
             )
+            if (abs(tilt) >= 0.3f) {
+                Text("L'image était un peu penchée : elle a été remise d'aplomb avant la reconnaissance.", fontSize = 12.sp, color = Color(0xFF2E7D32))
+            }
             Text(
                 "Bleu : murs  ·  Orange : portes  ·  Turquoise : fenêtres  ·  Rouge : poteaux  ·  Vert : meubles",
                 fontSize = 11.sp, color = Color(0xFF455A64)
