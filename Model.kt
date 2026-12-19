@@ -13,7 +13,7 @@ enum class OShape(val label: String) { RECT("Rectangulaire"), ARCH("Cintrée (vo
 enum class Tool(val label: String) {
     SELECT("Sélection"), MOVE("Déplacer"), PAN("Vue"), WALL("Mur"), SLAB("Dalle"), SURFACE("Gazon/Tapis"),
     COLUMN("Poteau"), DOOR("Porte"), WINDOW("Fenêtre"), STAIR("Escalier"), ENTRY("Marches"), DECO("Déco"), ERASE("Gomme"),
-    DUPLICATE("Dupliquer"), MEASURE("Mètre")
+    DUPLICATE("Dupliquer"), MEASURE("Mètre"), TEXT("Texte")
 }
 enum class Forme(val label: String) {
     LINE("Ligne libre"), RECT("Rectangle"), SQUARE("Carré"), TRIANGLE("Triangle"), RHOMBUS("Losange"),
@@ -104,6 +104,31 @@ enum class DecoType(val label: String, val icon: String, val cat: DecoCat, val w
 }
 
 data class Deco(val id: Long, val type: DecoType, val x: Float, val y: Float, val w: Float, val d: Float, val h: Float, val rot: Float = 0f, val tint: Int = -1, val lv: Int = 0)
+/** Polices d'écriture proposées pour les textes (noms de familles de polices du téléphone). */
+enum class Police(val label: String, val family: String) {
+    SANS("Moderne", "sans-serif"), SERIF("Classique", "serif"), MONO("Technique", "monospace"), CURSIVE("Écriture", "cursive"),
+    CASUAL("Décontractée", "casual"), CONDENSED("Étroite", "sans-serif-condensed"), LIGHT("Fine", "sans-serif-light"), BLACK("Épaisse", "sans-serif-black")
+}
+
+/**
+ * Texte posé sur le plan (nom d'une pièce, « Douche », « Fenêtre »…). x, y : centre du texte (m) ; size : hauteur des lettres (m).
+ * show : 0 = 2D et 3D, 1 = 2D seulement, 2 = 3D seulement. En 3D : flat = posé à plat, sinon debout face à l'écran ; h3 = hauteur au-dessus du sol (m).
+ */
+data class Texte(
+    val id: Long, val text: String, val x: Float, val y: Float, val size: Float = 0.35f, val police: Police = Police.SANS,
+    val color: Int = 0xFF1B2A41.toInt(), val bold: Boolean = true, val italic: Boolean = false, val underline: Boolean = false,
+    val rot: Float = 0f, val show: Int = 0, val flat: Boolean = false, val h3: Float = 1.0f, val lv: Int = 0
+)
+
+/** Fenêtre « Écrire un texte » : id = 0 pour un nouveau texte à poser en (x, y), sinon modification du texte id. */
+class TextDlg(val id: Long, val x: Float, val y: Float, val initial: String)
+
+val TEXT_COLORS = listOf(0xFF1B2A41, 0xFF000000, 0xFF0D2A6B, 0xFF1E88E5, 0xFF2E7D32, 0xFFF9A825, 0xFFE65100, 0xFFC62828, 0xFF6A1B9A, 0xFF6D4C41, 0xFF78909C, 0xFFFFFFFF).map { it.toInt() }
+val TEXT_PRESETS = listOf(
+    "Salon", "Chambre", "Cuisine", "Douche", "WC", "Salle de bain", "Couloir", "Entrée", "Salle à manger", "Bureau", "Garage",
+    "Terrasse", "Balcon", "Cour", "Jardin", "Magasin", "Fenêtre", "Porte", "Escalier", "Véranda", "Buanderie", "Dressing", "Chambre parents", "Chambre enfants"
+)
+
 val TINTS = listOf(0xFFFFFFFF, 0xFFF5E6C8, 0xFFE3C9A0, 0xFFD9A441, 0xFFC46B5A, 0xFFA9BFA0, 0xFFB8D0E6, 0xFF9E9E9E, 0xFF4A4F55).map { it.toInt() }
 
 /** Catégories de mur : préréglages (épaisseur, hauteur, matériau, chaînage haut). */
@@ -148,6 +173,7 @@ sealed class Sel {
     data class S(val id: Long) : Sel()
     data class D(val id: Long) : Sel()
     data class T(val id: Long) : Sel()
+    data class L(val id: Long) : Sel()
 }
 
 val FACADES = listOf("Sud" to 0f, "Ouest" to (PI / 2).toFloat(), "Nord" to PI.toFloat(), "Est" to (3 * PI / 2).toFloat())
@@ -204,7 +230,7 @@ class MLine(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val labe
 /** Zone centrale d'un nœud où se rejoignent plusieurs murs (3 ou plus) : à remplir pour que la jonction soit pleine. */
 class NodeCap(val lv: Int, val pts: List<Pair<Float, Float>>, val top: Float, val wall: Wall)
 
-private class Snap(val walls: List<Wall>, val openings: List<Opening>, val columns: List<Poteau>, val slabs: List<Slab>, val decos: List<Deco>, val stairs: List<Stair>)
+private class Snap(val walls: List<Wall>, val openings: List<Opening>, val columns: List<Poteau>, val slabs: List<Slab>, val decos: List<Deco>, val stairs: List<Stair>, val texts: List<Texte> = emptyList())
 
 class Project {
     val walls = mutableStateListOf<Wall>()
@@ -213,6 +239,13 @@ class Project {
     val slabs = mutableStateListOf<Slab>()
     val decos = mutableStateListOf<Deco>()
     val stairs = mutableStateListOf<Stair>()
+    val texts = mutableStateListOf<Texte>()
+    /** Réglages des prochains textes posés (police, taille, couleur, style, affichage 2D/3D). */
+    var tplText by mutableStateOf(Texte(0, "", 0f, 0f, flat = true, h3 = 0.2f))
+    /** Fenêtre « Écrire un texte » ouverte (null = fermée). */
+    var textDialog by mutableStateOf<TextDlg?>(null)
+    /** Augmente à chaque texte posé : l'écran en profite pour ouvrir les réglages du texte. */
+    var textTick by mutableStateOf(0)
     var tplStair by mutableStateOf(stairDefaults(StairKind.STRAIGHT))
     var tplEntry by mutableStateOf(stairDefaults(StairKind.ENTRY))
     var tplSurf by mutableStateOf(Slab(0, emptyList(), z = 0f, t = 0.04f, mat = Mat.GAZON, name = "Gazon"))
@@ -251,7 +284,7 @@ class Project {
     fun selectAll() {
         multi = walls.filter { it.lv == level }.map { Sel.W(it.id) } + columns.filter { it.lv == level }.map { Sel.C(it.id) } +
             slabs.filter { it.lv == level }.map { Sel.S(it.id) } + decos.filter { it.lv == level }.map { Sel.D(it.id) } +
-            stairs.filter { it.lv == level }.map { Sel.T(it.id) }
+            stairs.filter { it.lv == level }.map { Sel.T(it.id) } + texts.filter { it.lv == level }.map { Sel.L(it.id) }
     }
 
     /** Tous les éléments d'un même genre sur le niveau (murs, portes, fenêtres, poteaux, dalles, gazon, objets, escaliers, marches). */
@@ -269,6 +302,7 @@ class Project {
             Tool.DECO -> decos.filter { it.lv == lv }.map { Sel.D(it.id) }
             Tool.STAIR -> stairs.filter { it.lv == lv && !it.kind.entry }.map { Sel.T(it.id) }
             Tool.ENTRY -> stairs.filter { it.lv == lv && it.kind.entry }.map { Sel.T(it.id) }
+            Tool.TEXT -> texts.filter { it.lv == lv }.map { Sel.L(it.id) }
             else -> emptyList()
         }
     }
@@ -280,7 +314,7 @@ class Project {
 
     fun countKind(tool: Tool?): Int =
         if (tool == null) walls.count { it.lv == level } + columns.count { it.lv == level } + slabs.count { it.lv == level } +
-            decos.count { it.lv == level } + stairs.count { it.lv == level }
+            decos.count { it.lv == level } + stairs.count { it.lv == level } + texts.count { it.lv == level }
         else kindList(tool).size
     var tplWall by mutableStateOf(Wall(0, 0f, 0f, 0f, 0f))
     var tplCol by mutableStateOf(Poteau(0, 0f, 0f))
@@ -293,7 +327,7 @@ class Project {
     private val future = ArrayDeque<Snap>()
     val canRedo: Boolean get() = future.isNotEmpty()
 
-    private fun current() = Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList(), decos.toList(), stairs.toList())
+    private fun current() = Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList(), decos.toList(), stairs.toList(), texts.toList())
 
     private fun snapshot() {
         history.addLast(current())
@@ -308,6 +342,7 @@ class Project {
         slabs.clear(); slabs.addAll(s.slabs)
         decos.clear(); decos.addAll(s.decos)
         stairs.clear(); stairs.addAll(s.stairs)
+        texts.clear(); texts.addAll(s.texts)
         sel = null
     }
 
@@ -355,6 +390,63 @@ class Project {
         snapshot(); val nid = nextId++
         decos.add(d.copy(id = nid, x = d.x + 0.5f, y = d.y + 0.5f)); sel = Sel.D(nid)
     }
+    // ---- textes
+    fun updateText(t: Texte) { val i = texts.indexOfFirst { it.id == t.id }; if (i >= 0) texts[i] = t }
+
+    /** Pose un texte au point touché, avec les réglages en cours (police, taille, couleur…). */
+    fun addText(x: Float, y: Float, text: String): Long {
+        val clean = text.trim('\n', ' ')
+        if (clean.isEmpty()) return 0L
+        snapshot()
+        val id = nextId++
+        val rx = (x * 20).roundToInt() / 20f; val ry = (y * 20).roundToInt() / 20f
+        texts.add(tplText.copy(id = id, text = clean, x = rx, y = ry, lv = level))
+        tplText = tplText.copy(text = clean)
+        sel = Sel.L(id); textTick++
+        return id
+    }
+
+    /** Change le contenu d'un texte (une seule action « Retour » par modification). */
+    fun setTextContent(id: Long, text: String) {
+        val t = texts.firstOrNull { it.id == id } ?: return
+        val clean = text.trim('\n', ' ')
+        if (clean.isEmpty() || clean == t.text) return
+        snapshot(); updateText(t.copy(text = clean)); tplText = tplText.copy(text = clean)
+    }
+
+    /** Change l'aspect d'un texte posé (police, taille, couleur…) et le retient pour les prochains textes. */
+    fun styleText(n: Texte) { updateText(n); tplText = n.copy(id = 0L, x = 0f, y = 0f, lv = 0) }
+
+    /** Valide la fenêtre de saisie d'un texte déjà posé : contenu et aspect en une seule action « Retour ». */
+    fun editText(id: Long, text: String, style: Texte) {
+        val t = texts.firstOrNull { it.id == id } ?: return
+        val clean = text.trim('\n', ' ')
+        if (clean.isEmpty()) return
+        val n = t.copy(text = clean, police = style.police, color = style.color, bold = style.bold, italic = style.italic, underline = style.underline)
+        if (n == t) return
+        snapshot(); updateText(n); styleText(n)
+    }
+
+    /** Un appui sur le plan avec l'outil Texte : choisit le texte touché, sinon ouvre la fenêtre pour en écrire un nouveau. */
+    fun textTap(x: Float, y: Float) {
+        val hit = texts.lastOrNull { it.lv == level && textHit(it, x, y, 0.15f) }
+        if (hit != null) {
+            if (sel == Sel.L(hit.id)) textDialog = TextDlg(hit.id, hit.x, hit.y, hit.text)
+            else { sel = Sel.L(hit.id); textTick++ }
+        } else {
+            textDialog = TextDlg(0L, x, y, "")
+        }
+    }
+
+    private fun textHit(t: Texte, x: Float, y: Float, pad: Float): Boolean {
+        val b = Render.textBox(t)
+        val r = -Math.toRadians(t.rot.toDouble())
+        val dx = x - t.x; val dy = y - t.y
+        val u = dx * cos(r).toFloat() - dy * sin(r).toFloat()
+        val v = dx * sin(r).toFloat() + dy * cos(r).toFloat()
+        return abs(u) <= b[0] / 2 + pad && abs(v) <= b[1] / 2 + pad
+    }
+
     fun updateStair(st: Stair) { val i = stairs.indexOfFirst { it.id == st.id }; if (i >= 0) stairs[i] = st }
 
     /** Pose un escalier ; les marches d'entrée se calent toutes seules contre le mur touché (devant la porte la plus proche). */
@@ -389,7 +481,7 @@ class Project {
 
     /** Un point libre, à droite de ce qui existe déjà, pour ajouter un plan sans le superposer. */
     fun freeOrigin(): Pair<Float, Float> {
-        if (walls.isEmpty() && columns.isEmpty() && slabs.isEmpty() && decos.isEmpty() && stairs.isEmpty()) return 1f to 1f
+        if (walls.isEmpty() && columns.isEmpty() && slabs.isEmpty() && decos.isEmpty() && stairs.isEmpty() && texts.isEmpty()) return 1f to 1f
         val b = bounds()
         return (b[2] + 3f) to b[1]
     }
@@ -456,6 +548,7 @@ class Project {
                 is Sel.S -> { slabs.removeAll { it.id == s.id } }
                 is Sel.D -> { decos.removeAll { it.id == s.id } }
                 is Sel.T -> { stairs.removeAll { it.id == s.id } }
+                is Sel.L -> { texts.removeAll { it.id == s.id } }
             }
         }
         multi = emptyList()
@@ -1274,6 +1367,17 @@ class Project {
             ta.put(o)
         }
         root.put("stairs", ta)
+        val xa = JSONArray()
+        for (tx in texts) {
+            val o = JSONObject()
+            o.put("id", tx.id); o.put("text", tx.text); o.put("x", tx.x.toDouble()); o.put("y", tx.y.toDouble())
+            o.put("size", tx.size.toDouble()); o.put("font", tx.police.name); o.put("color", tx.color)
+            o.put("bold", tx.bold); o.put("italic", tx.italic); o.put("underline", tx.underline)
+            o.put("rot", tx.rot.toDouble()); o.put("show", tx.show); o.put("flat", tx.flat); o.put("h3", tx.h3.toDouble())
+            if (tx.lv != 0) o.put("lv", tx.lv)
+            xa.put(o)
+        }
+        root.put("texts", xa)
         val r = JSONObject()
         r.put("enabled", roof.enabled); r.put("type", roof.type.name); r.put("ridgeX", roof.ridgeX)
         r.put("pitch", roof.pitch.toDouble()); r.put("overhang", roof.overhang.toDouble()); r.put("thick", roof.thick.toDouble())
@@ -1286,7 +1390,7 @@ class Project {
 
     fun fromJson(txt: String) {
         val root = JSONObject(txt)
-        walls.clear(); openings.clear(); columns.clear(); slabs.clear(); decos.clear(); stairs.clear(); history.clear(); future.clear(); multi = emptyList()
+        walls.clear(); openings.clear(); columns.clear(); slabs.clear(); decos.clear(); stairs.clear(); texts.clear(); history.clear(); future.clear(); multi = emptyList()
         var maxId = 0L
         root.optJSONArray("walls")?.let { a ->
             for (i in 0 until a.length()) {
@@ -1356,6 +1460,19 @@ class Project {
                 maxId = max(maxId, o.getLong("id"))
             }
         }
+        root.optJSONArray("texts")?.let { a ->
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                texts.add(Texte(
+                    id = o.getLong("id"), text = o.optString("text", ""), x = o.fl("x", 0f), y = o.fl("y", 0f),
+                    size = o.fl("size", 0.35f).coerceIn(0.05f, 5f), police = o.enm("font", Police.SANS),
+                    color = if (o.has("color")) o.getInt("color") else 0xFF1B2A41.toInt(),
+                    bold = o.optBoolean("bold", true), italic = o.optBoolean("italic", false), underline = o.optBoolean("underline", false),
+                    rot = o.fl("rot", 0f), show = o.optInt("show", 0).coerceIn(0, 2), flat = o.optBoolean("flat", false),
+                    h3 = o.fl("h3", 1f).coerceIn(0f, 12f), lv = o.optInt("lv", 0)))
+                maxId = max(maxId, o.getLong("id"))
+            }
+        }
         root.optJSONObject("roof")?.let { r ->
             roof = Roof(
                 enabled = r.optBoolean("enabled", false), type = r.enm("type", RoofType.GABLE), ridgeX = r.optBoolean("ridgeX", true),
@@ -1366,7 +1483,7 @@ class Project {
         nextId = max(root.optLong("nextId", 1L), maxId + 1)
         floorH = root.fl("floorH", 3.0f).coerceIn(2.2f, 5f)
         lvMin = root.optInt("lvMin", -1); lvMax = root.optInt("lvMax", 1)
-        val used = walls.map { it.lv } + columns.map { it.lv } + slabs.map { it.lv } + decos.map { it.lv } + stairs.map { it.lv }
+        val used = walls.map { it.lv } + columns.map { it.lv } + slabs.map { it.lv } + decos.map { it.lv } + stairs.map { it.lv } + texts.map { it.lv }
         if (used.isNotEmpty()) { lvMin = min(lvMin, used.min()); lvMax = max(lvMax, used.max()) }
         lvMin = lvMin.coerceIn(-3, 0); lvMax = lvMax.coerceIn(0, 9)
         level = root.optInt("level", 0).coerceIn(lvMin, lvMax)
@@ -1403,6 +1520,10 @@ class Project {
 
     /** only : si un outil est donné, on ne touche que les éléments de son genre (ex. WINDOW = seulement les fenêtres). */
     fun pick(x: Float, y: Float, wallR: Float = 0.35f, only: Tool? = null): Sel? {
+        if (only == null || only == Tool.TEXT) {
+            texts.lastOrNull { it.lv == level && textHit(it, x, y, 0.12f) }?.let { return Sel.L(it.id) }
+            if (only == Tool.TEXT) return null
+        }
         if (only == null || only == Tool.DOOR || only == Tool.WINDOW) {
             openings.firstOrNull { op ->
                 (only == null || (only == Tool.DOOR) == (op.type == OType.DOOR)) &&
@@ -1458,6 +1579,7 @@ class Project {
     private var mvSlab: Slab? = null
     private var mvDeco: Deco? = null
     private var mvStair: Stair? = null
+    private var mvText: Texte? = null
 
     private var mvFixed: Pair<Float, Float>? = null
 
@@ -1471,13 +1593,14 @@ class Project {
     private var gSlabs: List<Slab> = emptyList()
     private var gDecos: List<Deco> = emptyList()
     private var gStairs: List<Stair> = emptyList()
+    private var gTexts: List<Texte> = emptyList()
     private var gOps: List<Opening> = emptyList()
     private var gLinked: List<Pair<Wall, Boolean>> = emptyList()
 
     private fun beginGroup(x: Float, y: Float) {
         snapshot()
         mvStart = x to y; mvFixed = null
-        mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvStair = null; mvLinked = emptyList(); mvMode = 0
+        mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvStair = null; mvText = null; mvLinked = emptyList(); mvMode = 0
         val cur = multi
         gWalls = cur.filterIsInstance<Sel.W>().mapNotNull { s -> walls.firstOrNull { it.id == s.id } }
         val wid = gWalls.map { it.id }.toSet()
@@ -1485,6 +1608,7 @@ class Project {
         gSlabs = cur.filterIsInstance<Sel.S>().mapNotNull { s -> slabs.firstOrNull { it.id == s.id } }
         gDecos = cur.filterIsInstance<Sel.D>().mapNotNull { s -> decos.firstOrNull { it.id == s.id } }
         gStairs = cur.filterIsInstance<Sel.T>().mapNotNull { s -> stairs.firstOrNull { it.id == s.id } }
+        gTexts = cur.filterIsInstance<Sel.L>().mapNotNull { s -> texts.firstOrNull { it.id == s.id } }
         // une porte ou une fenêtre dont le mur est aussi choisi suit son mur ; sinon elle glisse le long de son mur
         gOps = cur.filterIsInstance<Sel.O>().mapNotNull { s -> openings.firstOrNull { it.id == s.id } }.filter { it.wallId !in wid }
         val linked = ArrayList<Pair<Wall, Boolean>>()
@@ -1506,6 +1630,7 @@ class Project {
         for (c in gCols) updateColumn(c.copy(x = c.x + dx, y = c.y + dy))
         for (d in gDecos) updateDeco(d.copy(x = d.x + dx, y = d.y + dy))
         for (st in gStairs) updateStair(st.copy(x = st.x + dx, y = st.y + dy))
+        for (tx in gTexts) updateText(tx.copy(x = tx.x + dx, y = tx.y + dy))
         for (sl in gSlabs) updateSlab(sl.copy(pts = sl.pts.map { (it.first + dx) to (it.second + dy) }))
         for (o in gOps) {
             val wl = walls.firstOrNull { it.id == o.wallId } ?: continue
@@ -1553,7 +1678,7 @@ class Project {
             }
         }
         snapshot(); sel = s; mvStart = x to y; mvFixed = null; mvGroup = false
-        mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvStair = null; mvLinked = emptyList(); mvMode = 0
+        mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvStair = null; mvText = null; mvLinked = emptyList(); mvMode = 0
         when (s) {
             is Sel.W -> {
                 val w = walls.first { it.id == s.id }; mvWall = w
@@ -1581,6 +1706,7 @@ class Project {
             is Sel.S -> mvSlab = slabs.first { it.id == s.id }
             is Sel.D -> mvDeco = decos.first { it.id == s.id }
             is Sel.T -> mvStair = stairs.first { it.id == s.id }
+            is Sel.L -> mvText = texts.first { it.id == s.id }
         }
         return true
     }
@@ -1630,6 +1756,7 @@ class Project {
         mvCol?.let { updateColumn(it.copy(x = it.x + dx, y = it.y + dy)) }
         mvDeco?.let { updateDeco(it.copy(x = it.x + dx, y = it.y + dy)) }
         mvStair?.let { updateStair(it.copy(x = it.x + dx, y = it.y + dy)) }
+        mvText?.let { updateText(it.copy(x = it.x + dx, y = it.y + dy)) }
         mvSlab?.let { s -> updateSlab(s.copy(pts = s.pts.map { (it.first + dx) to (it.second + dy) })) }
         mvOp?.let { o ->
             val wl = walls.firstOrNull { it.id == o.wallId } ?: return
@@ -1658,7 +1785,7 @@ class Project {
     }
 
     fun levelCount(k: Int): Int =
-        walls.count { it.lv == k } + columns.count { it.lv == k } + slabs.count { it.lv == k } + decos.count { it.lv == k } + stairs.count { it.lv == k }
+        walls.count { it.lv == k } + columns.count { it.lv == k } + slabs.count { it.lv == k } + decos.count { it.lv == k } + stairs.count { it.lv == k } + texts.count { it.lv == k }
 
     fun addLevelUp(): String {
         if (lvMax >= 9) return "Nombre maximum d'étages atteint"
@@ -1712,6 +1839,9 @@ class Project {
                     }
                     is Sel.T -> stairs.firstOrNull { it.id == sl.id }?.let { t ->
                         val nid = nextId++; stairs.add(t.copy(id = nid, x = t.x + ox, y = t.y + oy, lv = toLevel)); made.add(Sel.T(nid))
+                    }
+                    is Sel.L -> texts.firstOrNull { it.id == sl.id }?.let { t ->
+                        val nid = nextId++; texts.add(t.copy(id = nid, x = t.x + ox, y = t.y + oy, lv = toLevel)); made.add(Sel.L(nid))
                     }
                     is Sel.O -> {}
                 }

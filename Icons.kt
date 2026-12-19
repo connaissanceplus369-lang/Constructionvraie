@@ -8,7 +8,7 @@ import android.graphics.RectF
 
 /** Pictogrammes de l'application, dessinés en code (aucune image à ajouter). */
 enum class Ico {
-    SELECT, MOVE, PAN, ERASE, WALL, COLUMN, SLAB, DOOR, WINDOW, STAIR, ENTRY, SURFACE, DECO,
+    SELECT, MOVE, PAN, ERASE, WALL, COLUMN, SLAB, DOOR, WINDOW, STAIR, ENTRY, SURFACE, DECO, TEXT,
     IMAGE, UNDO, TRASH, SAVE, EXPORT, FOLDER, PLAN2D, CUBE, FACADE, ROOF,
     ZOOM_IN, ZOOM_OUT, FIT, PLUS, MINUS, CHECK, SCAN, FLIP, COPY, CLOSE, LEVELS, RULER, REDO, MORE, FULL, ARROW, CHEV
 }
@@ -112,6 +112,9 @@ object Icons {
             Ico.DECO -> {
                 rect(5.5f, 7.5f, 18.5f, 13f, true, 2f); rect(3f, 11.5f, 21f, 17f, true, 2f)
                 line(6f, 17f, 6f, 19.5f); line(18f, 17f, 18f, 19.5f)
+            }
+            Ico.TEXT -> {
+                line(5.5f, 6f, 18.5f, 6f); line(12f, 6f, 12f, 16.5f); line(8f, 20f, 16f, 20f)
             }
             Ico.IMAGE -> {
                 rect(3f, 4f, 21f, 20f, true, 1.5f); circle(8.5f, 9f, 1.9f)

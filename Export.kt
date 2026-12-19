@@ -34,7 +34,7 @@ object Export {
 
     fun planBitmap(p: Project, level: Int = p.level, named: Boolean = false) =
         bmp({ c, w, h -> drawLevel(p, level, c, w, h) }, if (named) "Plan 2D – " + levelName(level) else "Plan 2D")
-    fun view3dBitmap(p: Project, yaw: Float, pitch: Float, zoom: Float, dims: Int = 0) = bmp({ c, w, h -> Render.view3d(c, p, w, h, yaw, pitch, zoom, false, dims) }, "Vue 3D")
+    fun view3dBitmap(p: Project, yaw: Float, pitch: Float, zoom: Float, dims: Int = 0, texts: Boolean = true) = bmp({ c, w, h -> Render.view3d(c, p, w, h, yaw, pitch, zoom, false, dims, texts) }, "Vue 3D")
     fun facadeBitmap(p: Project, name: String, yaw: Float) = bmp({ c, w, h -> Render.view3d(c, p, w, h, yaw, 0f, 1f, true) }, "Façade $name")
 
     fun savePng(ctx: Context, b: Bitmap, name: String, folder: String): Boolean {

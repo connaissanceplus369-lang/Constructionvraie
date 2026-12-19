@@ -50,7 +50,12 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -642,7 +647,7 @@ fun FormeRow(sel: Forme, options: List<Forme>, onPick: (Forme) -> Unit) {
 }
 
 /** Outils dont on peut choisir plusieurs éléments d'un coup (avec « Choisir » dans le panneau de l'outil). */
-private val PICKABLE = setOf(Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.COLUMN, Tool.DOOR, Tool.WINDOW, Tool.STAIR, Tool.ENTRY, Tool.DECO)
+private val PICKABLE = setOf(Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.COLUMN, Tool.DOOR, Tool.WINDOW, Tool.STAIR, Tool.ENTRY, Tool.DECO, Tool.TEXT)
 
 /** Tout choisir / Aucun, et choisir d'un coup tous les murs, toutes les portes, toutes les fenêtres… du niveau. */
 @Composable
@@ -651,7 +656,7 @@ fun SelectionBar(p: Project, tool: Tool) {
     val n = p.countKind(kind)
     val kinds = listOf(
         Tool.WALL to "Murs", Tool.DOOR to "Portes", Tool.WINDOW to "Fenêtres", Tool.COLUMN to "Poteaux", Tool.SLAB to "Dalles",
-        Tool.SURFACE to "Gazon", Tool.DECO to "Objets", Tool.STAIR to "Escaliers", Tool.ENTRY to "Marches"
+        Tool.SURFACE to "Gazon", Tool.DECO to "Objets", Tool.STAIR to "Escaliers", Tool.ENTRY to "Marches", Tool.TEXT to "Textes"
     )
     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Chip("Tout choisir ($n)", false) { p.selectKind(kind) }
@@ -754,6 +759,7 @@ fun PropsPanel(
         sel is Sel.C -> { title = "Poteau choisi"; deletable = true }
         sel is Sel.S -> { title = p.slabs.firstOrNull { it.id == sel.id }?.let { if (it.name != "Dalle") it.name + " choisie" else "Dalle choisie" } ?: "Surface choisie"; deletable = true }
         sel is Sel.D -> { title = "Objet choisi"; deletable = true }
+        sel is Sel.L -> { title = "Texte choisi"; deletable = true }
         sel is Sel.T -> { title = if (p.stairs.firstOrNull { it.id == sel.id }?.kind?.entry == true) "Marches d'entrée choisies" else "Escalier choisi"; deletable = true }
         tool == Tool.SELECT -> { title = "Choisir"; hint = "Touchez des éléments pour les choisir (plusieurs possible). Retouchez-en un pour le retirer." }
         tool == Tool.MOVE -> { title = "Déplacer"; hint = "Faites glisser un élément. Si plusieurs sont choisis, touchez l'un d'eux : tous bougent ensemble. À deux doigts : zoom et déplacement de la vue." }
@@ -762,6 +768,7 @@ fun PropsPanel(
         tool == Tool.SLAB -> { title = "Dalle"; hint = "Choisissez la forme puis tracez" }
         tool == Tool.SURFACE -> { title = "Gazon, tapis, sols"; hint = "Choisissez la forme puis tracez" }
         tool == Tool.DECO -> { title = "Décoration"; hint = "Meubles, plantes, extérieur" }
+        tool == Tool.TEXT -> { title = "Texte"; hint = "Touchez le plan pour écrire (Douche, Fenêtre, Salon…). Touchez un texte pour le choisir, retouchez-le pour le modifier." }
         tool == Tool.COLUMN -> { title = "Poteaux"; hint = "Style des nouveaux poteaux" }
         tool == Tool.DOOR -> { title = "Portes"; hint = "Style des nouvelles portes" }
         tool == Tool.WINDOW -> { title = "Fenêtres"; hint = "Style des nouvelles fenêtres" }
@@ -810,6 +817,10 @@ fun PropsPanel(
             sel is Sel.S -> p.slabs.firstOrNull { it.id == sel.id }?.let { SlabPanel(it, p) { n -> p.updateSlab(n) } }
             sel is Sel.D -> p.decos.firstOrNull { it.id == sel.id }?.let { DecoPanel(it, p) { n -> p.updateDeco(n) } }
             sel is Sel.T -> p.stairs.firstOrNull { it.id == sel.id }?.let { StairPanel(it) { n -> p.updateStair(n) } }
+            sel is Sel.L -> p.texts.firstOrNull { it.id == sel.id }?.let { tx ->
+                TextPanel(tx, true, { n -> p.styleText(n) }) { p.textDialog = TextDlg(tx.id, tx.x, tx.y, tx.text) }
+                if (tool == Tool.TEXT && !choosing) MovePad(p)
+            }
             tool == Tool.SELECT || tool == Tool.MOVE || choosing -> {}
             tool == Tool.WALL -> {
                 FormeRow(forme, Forme.values().toList(), onForme)
@@ -828,6 +839,7 @@ fun PropsPanel(
                 SlabPanel(p.tplSurf) { p.tplSurf = it }
             }
             tool == Tool.DECO -> DecoCatalog(p)
+            tool == Tool.TEXT -> TextPanel(p.tplText, false, { n -> p.tplText = n }) {}
             tool == Tool.COLUMN -> ColumnPanel(p.tplCol) { p.tplCol = it }
             tool == Tool.DOOR -> OpeningPanel(p.tplDoor) { p.tplDoor = it }
             tool == Tool.WINDOW -> OpeningPanel(p.tplWin) { p.tplWin = it }
@@ -835,6 +847,133 @@ fun PropsPanel(
             tool == Tool.ENTRY -> StairPanel(p.tplEntry) { p.tplEntry = it }
         }
     }
+}
+
+/** Petit bouton Gras / Italique / Souligné : le mot s'écrit lui-même dans son style. */
+@Composable
+private fun StyleBtn(label: String, on: Boolean, bold: Boolean, italic: Boolean, underline: Boolean, onClick: () -> Unit) {
+    Button(onClick = onClick, modifier = Modifier.height(36.dp), contentPadding = PaddingValues(horizontal = 12.dp), colors = btnColors(on)) {
+        Text(
+            label, fontSize = 14.sp, maxLines = 1,
+            fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+            fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
+            textDecoration = if (underline) TextDecoration.Underline else TextDecoration.None
+        )
+    }
+}
+
+/** Police d'écriture, gras / italique / souligné et couleur : les mêmes réglages dans la fenêtre de saisie et dans le panneau. */
+@Composable
+fun TextStyleRows(t: Texte, onChange: (Texte) -> Unit) {
+    Text("Police d'écriture", fontSize = 12.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Police.values().forEach { pol ->
+            Button(
+                onClick = { onChange(t.copy(police = pol)) }, modifier = Modifier.height(36.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp), colors = btnColors(t.police == pol)
+            ) { Text(pol.label, fontSize = 15.sp, maxLines = 1, fontFamily = FontFamily(Render.typefaceOf(pol, false, false))) }
+        }
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        StyleBtn("Gras", t.bold, true, false, false) { onChange(t.copy(bold = !t.bold)) }
+        StyleBtn("Italique", t.italic, false, true, false) { onChange(t.copy(italic = !t.italic)) }
+        StyleBtn("Souligné", t.underline, false, false, true) { onChange(t.copy(underline = !t.underline)) }
+    }
+    Text("Couleur", fontSize = 12.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TEXT_COLORS.forEach { col ->
+            Box(
+                Modifier.size(32.dp).clip(CircleShape).background(Color(col))
+                    .border(if (col == t.color) 3.dp else 1.dp, if (col == t.color) Color(0xFF1E88E5) else Color.Gray, CircleShape)
+                    .clickable { onChange(t.copy(color = col)) }
+            )
+        }
+    }
+}
+
+/**
+ * Réglages d'un texte : celui qui est choisi sur le plan (placed = true), ou celui des prochains textes qu'on écrira.
+ */
+@Composable
+fun TextPanel(t: Texte, placed: Boolean, onChange: (Texte) -> Unit, onEditText: () -> Unit) {
+    if (placed) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("« " + t.text.replace('\n', ' ') + " »", Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Chip("Modifier le texte", false, onEditText)
+        }
+    } else {
+        Text("Aspect des prochains textes", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    }
+    TextStyleRows(t, onChange)
+    LabeledSlider("Taille", t.size, 0.1f..2f, { "${(it * 100).roundToInt()} cm" }) { onChange(t.copy(size = it)) }
+    LabeledSlider("Rotation", t.rot, 0f..360f, { "${it.roundToInt()}°" }) { onChange(t.copy(rot = it)) }
+    Text("Afficher sur", fontSize = 12.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("Plan et vue 3D", t.show == 0) { onChange(t.copy(show = 0)) }
+        Chip("Plan seulement", t.show == 1) { onChange(t.copy(show = 1)) }
+        Chip("Vue 3D seulement", t.show == 2) { onChange(t.copy(show = 2)) }
+    }
+    if (t.show != 1) {
+        Text("Dans la vue 3D", fontSize = 12.sp)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Chip("Debout, face à vous", !t.flat) { onChange(t.copy(flat = false, h3 = if (t.flat) 1.0f else t.h3)) }
+            Chip("Posé à plat", t.flat) { onChange(t.copy(flat = true, h3 = if (!t.flat) 0.2f else t.h3)) }
+        }
+        LabeledSlider("Hauteur", t.h3, 0f..6f, { "%.2f m".format(it) }) { onChange(t.copy(h3 = it)) }
+    }
+}
+
+/** Fenêtre pour écrire (ou modifier) un texte : saisie libre, modèles prêts (Douche, Fenêtre, Salon…), police et aspect, aperçu. */
+@Composable
+fun TextDialog(p: Project, dlg: TextDlg) {
+    val existing = if (dlg.id != 0L) p.texts.firstOrNull { it.id == dlg.id } else null
+    var txt by remember(dlg) { mutableStateOf(dlg.initial) }
+    var st by remember(dlg) { mutableStateOf(existing ?: p.tplText) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(dlg) { try { focus.requestFocus() } catch (e: Exception) { } }
+    val lum = (0.299f * ((st.color shr 16) and 255) + 0.587f * ((st.color shr 8) and 255) + 0.114f * (st.color and 255)) / 255f
+    AlertDialog(
+        onDismissRequest = { p.textDialog = null },
+        title = { Text(if (existing == null) "Écrire sur le plan" else "Modifier le texte") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = txt, onValueChange = { txt = it }, modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    minLines = 1, maxLines = 4, label = { Text("Texte à écrire") }, placeholder = { Text("Ex. : Douche") }
+                )
+                Spacer(Modifier.height(4.dp))
+                Text("Modèles", fontSize = 12.sp)
+                TEXT_PRESETS.chunked(8).forEach { rowItems ->
+                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        rowItems.forEach { name -> Chip(name, txt == name) { txt = name } }
+                    }
+                }
+                TextStyleRows(st) { st = it }
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (lum > 0.72f) Color(0xFF455A64) else Color(0xFFF5F7FA)).padding(10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        txt.ifBlank { "Aperçu" }, color = Color(st.color), fontSize = 24.sp,
+                        fontFamily = FontFamily(Render.typefaceOf(st.police, st.bold, st.italic)),
+                        textDecoration = if (st.underline) TextDecoration.Underline else TextDecoration.None
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val d = p.textDialog
+                p.textDialog = null
+                if (d != null) {
+                    if (d.id == 0L) { p.tplText = st.copy(id = 0L, text = ""); p.addText(d.x, d.y, txt) }
+                    else p.editText(d.id, txt, st)
+                }
+            }) { Text("Valider") }
+        },
+        dismissButton = { TextButton(onClick = { p.textDialog = null }) { Text("Annuler") } }
+    )
 }
 
 @Composable
@@ -924,6 +1063,7 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
     var pickMode by remember { mutableStateOf(false) }      // dans un outil : choisir des éléments au lieu d'en ajouter
     var panelOpen by remember { mutableStateOf(false) }     // panneau de réglages du plan : fermé au départ
     var panelBig by remember { mutableStateOf(false) }
+    var texts3d by remember { mutableStateOf(true) }        // textes écrits sur le plan, visibles en 3D
     var dims3d by remember { mutableIntStateOf(0) }         // mesures en 3D : 0 aucune, 1 principales, 2 avec le détail des murs
     var set3d by remember { mutableStateOf(false) }
     var roofOpen by remember { mutableStateOf(true) }
@@ -973,7 +1113,7 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                             menu = false; toast(Export.savePdf(ctx, project, yaw, pitch, zoom, projName, true), docDir)
                         })
                         DropdownMenuItem(text = { Text("Vue 3D (image)") }, onClick = {
-                            menu = false; toast(Export.savePng(ctx, Export.view3dBitmap(project, yaw, pitch, zoom, dims3d), "vue3d", projName), imgDir)
+                            menu = false; toast(Export.savePng(ctx, Export.view3dBitmap(project, yaw, pitch, zoom, dims3d, texts3d), "vue3d", projName), imgDir)
                         })
                         DropdownMenuItem(text = { Text("4 façades (images)") }, onClick = {
                             menu = false
@@ -1023,13 +1163,14 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
             when (tab) {
                 0 -> PlanEditor(project, tool, forme, pickMode, full) { full = !full }
                 1 -> Box(Modifier.fillMaxSize()) {
-                    Scene(project, yaw, pitch, zoom, false, Modifier.fillMaxSize(), orbit, dims3d)
+                    Scene(project, yaw, pitch, zoom, false, Modifier.fillMaxSize(), orbit, dims3d, texts3d)
                     Column(Modifier.align(Alignment.TopStart).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             FloatChip(Ico.RULER, "Mesures", dims3d > 0) { dims3d = if (dims3d == 0) 1 else 0 }
                             if (dims3d > 0) FloatChip(null, "Détail des murs", dims3d == 2) { dims3d = if (dims3d == 2) 1 else 2 }
                             FloatChip(Ico.CUBE, "Réglages", set3d) { set3d = !set3d }
                         }
+                        if (project.texts.any { it.show != 1 }) FloatChip(Ico.TEXT, "Textes", texts3d) { texts3d = !texts3d }
                         if (set3d) {
                             Column(Modifier.widthIn(max = 340.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xF5FFFFFF)).padding(10.dp)) {
                                 Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1085,12 +1226,13 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
             }
         }
     }
+    project.textDialog?.let { TextDialog(project, it) }
 }
 
 @Composable
-fun Scene(p: Project, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, modifier: Modifier, onGesture: (Offset, Float) -> Unit = { _, _ -> }, dims: Int = 0) {
+fun Scene(p: Project, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, modifier: Modifier, onGesture: (Offset, Float) -> Unit = { _, _ -> }, dims: Int = 0, texts: Boolean = true) {
     Canvas(modifier.clipToBounds().pointerInput(Unit) { detectTransformGestures { _, pan, z, _ -> onGesture(pan, z) } }) {
-        drawIntoCanvas { Render.view3d(it.nativeCanvas, p, size.width, size.height, yaw, pitch, zoom, ortho, dims) }
+        drawIntoCanvas { Render.view3d(it.nativeCanvas, p, size.width, size.height, yaw, pitch, zoom, ortho, dims, texts) }
     }
 }
 
@@ -1215,6 +1357,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                             Tool.MEASURE -> p.measureTap(w.x, w.y)
                             Tool.COLUMN -> p.addColumn(w.x, w.y)
                             Tool.DECO -> p.addDeco(w.x, w.y)
+                            Tool.TEXT -> p.textTap(w.x, w.y)
                             Tool.DOOR -> if (!p.addOpening(w.x, w.y, OType.DOOR)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
                             Tool.WINDOW -> if (!p.addOpening(w.x, w.y, OType.WINDOW)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
                             Tool.STAIR -> p.addStair(w.x, w.y, false)
@@ -1227,7 +1370,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
         ) {
             val vc = toW(Offset(size.width / 2f, size.height / 2f))
             p.viewCenter = vc.x to vc.y
-            drawIntoCanvas { Render.plan(it.nativeCanvas, p, size.width, size.height, scale, off.x, off.y, draft, p.multi, if (p.subtractOn) 0x88D32F2F.toInt() else 0x881E88E5.toInt()) }
+            drawIntoCanvas { Render.plan(it.nativeCanvas, p, size.width, size.height, scale, off.x, off.y, draft, p.multi, if (p.subtractOn) 0x88D32F2F.toInt() else 0x881E88E5.toInt(), true) }
         }
         // en haut à gauche : le niveau (menu déroulant) puis, en dessous, de petits bandeaux d'une ligne
         Column(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 56.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1244,6 +1387,10 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                         "%.2f × %.2f m · Ép. %d cm · %.1f m²".format(bw, bd, (sl.t * 100).roundToInt(), polyArea(sl.pts))
                     }
                     is Sel.D -> p.decos.firstOrNull { it.id == ss.id }?.let { "%.2f × %.2f m · H %.2f m".format(it.w, it.d, it.h) }
+                    is Sel.L -> p.texts.firstOrNull { it.id == ss.id }?.let { tx ->
+                        val one = tx.text.replace('\n', ' ')
+                        (if (one.length > 18) one.take(17) + "…" else one) + " · " + (tx.size * 100).roundToInt() + " cm"
+                    }
                     is Sel.T -> p.stairs.firstOrNull { it.id == ss.id }?.let { st ->
                         if (st.kind.entry) "%s · %d marches · Palier %.2f m".format(st.kind.label, st.steps, st.landing)
                         else "%s · %d marches · Montée %.2f m".format(st.kind.label, st.steps, st.rise)

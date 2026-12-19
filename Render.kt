@@ -36,8 +36,49 @@ object Render {
         close()
     }
 
+    // ------------------------------------------------------------------ TEXTES
+    private val typefaces = HashMap<String, Typeface>()
+
+    /** Police réelle d'un texte (la même pour l'écran de réglages, le plan 2D et la vue 3D). */
+    fun typefaceOf(pol: Police, bold: Boolean, italic: Boolean): Typeface {
+        val key = pol.name + (if (bold) "B" else "") + (if (italic) "I" else "")
+        return typefaces.getOrPut(key) {
+            Typeface.create(pol.family, if (bold && italic) Typeface.BOLD_ITALIC else if (bold) Typeface.BOLD else if (italic) Typeface.ITALIC else Typeface.NORMAL)
+        }
+    }
+
+    private fun textPaint(t: Texte, px: Float, color: Int): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = px; this.color = color; typeface = typefaceOf(t.police, t.bold, t.italic)
+        isUnderlineText = t.underline; textAlign = Paint.Align.CENTER
+    }
+
+    /** Largeur et hauteur (m) du bloc de texte, pour le choisir au doigt et l'encadrer. */
+    fun textBox(t: Texte): FloatArray {
+        val lines = t.text.split('\n')
+        val pp = textPaint(t, 100f, Color.BLACK)
+        var w = 0f
+        for (l in lines) w = max(w, pp.measureText(l))
+        return floatArrayOf(max(w / 100f * t.size, t.size * 0.6f), t.size * 1.15f * lines.size)
+    }
+
+    /** Dessine le texte centré sur (0, 0) ; px = hauteur des lettres. Un fin contour clair (ou sombre pour un texte clair) le garde lisible sur les murs. */
+    private fun drawTextBlock(c: Canvas, t: Texte, px: Float, alpha: Int = 255) {
+        val lines = t.text.split('\n')
+        val lh = px * 1.15f; val total = lh * lines.size
+        val col = Color.argb(alpha * Color.alpha(t.color) / 255, Color.red(t.color), Color.green(t.color), Color.blue(t.color))
+        val lum = (0.299f * Color.red(t.color) + 0.587f * Color.green(t.color) + 0.114f * Color.blue(t.color)) / 255f
+        val halo = if (lum > 0.72f) Color.argb(alpha * 200 / 255, 27, 42, 65) else Color.argb(alpha * 215 / 255, 255, 255, 255)
+        val fill = textPaint(t, px, col)
+        val ring = textPaint(t, px, halo).apply { style = Paint.Style.STROKE; strokeWidth = max(px * 0.16f, 1.2f); strokeJoin = Paint.Join.ROUND }
+        for ((k, ln) in lines.withIndex()) {
+            val by = -total / 2 + lh * (k + 0.5f) + px * 0.35f
+            c.drawText(ln, 0f, by, ring)
+            c.drawText(ln, 0f, by, fill)
+        }
+    }
+
     // ------------------------------------------------------------------ PLAN 2D
-    fun plan(c: Canvas, p: Project, w: Float, h: Float, s: Float, ox: Float, oy: Float, draft: List<Wall> = emptyList(), sels: List<Sel> = emptyList(), draftColor: Int = 0x881E88E5.toInt()) {
+    fun plan(c: Canvas, p: Project, w: Float, h: Float, s: Float, ox: Float, oy: Float, draft: List<Wall> = emptyList(), sels: List<Sel> = emptyList(), draftColor: Int = 0x881E88E5.toInt(), showHidden: Boolean = false) {
         val u = min(w, h) / 900f
         fun sx(x: Float) = x * s + ox
         fun sy(y: Float) = y * s + oy
@@ -236,6 +277,19 @@ object Render {
             if (Sel.D(dc.id) in sels) c.drawRect(rect, hi)
             c.restore()
         }
+        // textes (écrits sur le plan) ; ceux réservés à la 3D n'apparaissent, en pâle, que pendant la modification
+        for (tx in p.texts) {
+            if (tx.lv != lvl) continue
+            if (tx.show == 2 && !showHidden) continue
+            c.save()
+            c.translate(sx(tx.x), sy(tx.y)); c.rotate(tx.rot)
+            drawTextBlock(c, tx, tx.size * s, if (tx.show == 2) 90 else 255)
+            if (Sel.L(tx.id) in sels) {
+                val b = textBox(tx); val pd = 5f * u
+                c.drawRoundRect(RectF(-b[0] * s / 2 - pd, -b[1] * s / 2 - pd, b[0] * s / 2 + pd, b[1] * s / 2 + pd), 6f * u, 6f * u, hi)
+            }
+            c.restore()
+        }
         val eqP = paint(0xFF2E7D32.toInt(), Paint.Style.STROKE, 2.5f * u)
         val angP = paint(0xFF2E7D32.toInt()).apply { textSize = 20f * u; textAlign = Paint.Align.CENTER }
         for (j in p.joints()) {
@@ -276,6 +330,14 @@ object Render {
                 xs.add(sx(ocx + dx * a1 - dy * a2)); ys.add(sy(ocy + dy * a1 + dx * a2))
             }
             avoid.add(RectF(xs.min(), ys.min(), xs.max(), ys.max()))
+        }
+        // les cotes des murs ne passent pas sur un texte écrit
+        for (tx in p.texts) {
+            if (tx.lv != lvl || (tx.show == 2 && !showHidden)) continue
+            val b = textBox(tx); val rr = Math.toRadians(tx.rot.toDouble())
+            val ca = abs(cos(rr)).toFloat(); val sa = abs(sin(rr)).toFloat()
+            val hw = (b[0] * ca + b[1] * sa) * s / 2; val hh = (b[0] * sa + b[1] * ca) * s / 2
+            avoid.add(RectF(sx(tx.x) - hw, sy(tx.y) - hh, sx(tx.x) + hw, sy(tx.y) + hh))
         }
         fun label(wl: Wall, force: Boolean = true) {
             val l = wl.len.coerceAtLeast(1e-4f)
@@ -1361,7 +1423,7 @@ object Render {
     }
 
     /** yaw/pitch en radians. ortho=true → vue de façade orthographique. */
-    fun view3d(c: Canvas, p: Project, w: Float, h: Float, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, dims: Int = 0) {
+    fun view3d(c: Canvas, p: Project, w: Float, h: Float, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, dims: Int = 0, texts: Boolean = true) {
         c.drawRect(0f, 0f, w, h, Paint().apply { shader = LinearGradient(0f, 0f, 0f, h, 0xFF8DB9E4.toInt(), 0xFFEAF1F7.toInt(), Shader.TileMode.CLAMP) })
         val b = p.bounds()
         val cx = (b[0] + b[2]) / 2; val cy = -(b[1] + b[3]) / 2
@@ -1505,6 +1567,73 @@ object Render {
             if (!fc.noEdge) c.drawPath(path, edge)
             if (cp != null) c.restore()
         }
+        if (texts && !ortho && p.texts.isNotEmpty()) {
+            drawTexts3d(c, p, w, h, faces, tp, hidden, f, dist, { pts -> polyPath(pts) }) { v -> tr(v) }
+        }
         if (dims > 0 && vis.isNotEmpty()) drawDims3d(c, p, vis, dims, w, h, zBot, zTop) { v -> tr(v) }
+    }
+
+    /**
+     * Textes dans la vue 3D : debout face à l'écran, ou posés à plat. Ils sont cachés par les murs, toits et objets qui passent devant
+     * (le sol et ce qui est plus bas que le texte ne le cachent jamais).
+     */
+    private fun drawTexts3d(
+        c: Canvas, p: Project, w: Float, h: Float, faces: List<Face>, tp: List<List<FloatArray>>, hidden: BooleanArray,
+        f: Float, dist: Float, polyPath: (List<FloatArray>) -> Path, tr: (FloatArray) -> FloatArray
+    ) {
+        val fh = p.floorH
+        val flatPx = 64f
+        for (tx in p.texts) {
+            if (tx.show == 1 || tx.lv > p.viewTo || tx.text.isEmpty()) continue
+            val z = tx.lv * fh + tx.h3
+            val o = tr(W(tx.x, tx.y, z))
+            val k = f / (dist + o[2])
+            if (tx.size * k < 6f) continue                       // trop petit pour être lu : il réapparaît en zoomant
+            val bx = textBox(tx)
+            var mat: Matrix? = null
+            val rc: RectF
+            if (tx.flat) {
+                val r = Math.toRadians(tx.rot.toDouble()); val ux = cos(r).toFloat(); val uy = sin(r).toFloat()
+                val a = tr(W(tx.x + ux, tx.y + uy, z)); val b = tr(W(tx.x - uy, tx.y + ux, z))
+                var ex = a[0] - o[0]; var ey = a[1] - o[1]; var fx = b[0] - o[0]; var fy = b[1] - o[1]
+                if (fy < 0f) { ex = -ex; ey = -ey; fx = -fx; fy = -fy }       // jamais à l'envers
+                val m = tx.size / flatPx
+                mat = Matrix().apply { setValues(floatArrayOf(ex * m, fx * m, o[0], ey * m, fy * m, o[1], 0f, 0f, 1f)) }
+                val hw = bx[0] / 2; val hh = bx[1] / 2
+                val xs = ArrayList<Float>(); val ys = ArrayList<Float>()
+                for (sa in floatArrayOf(-1f, 1f)) for (sb in floatArrayOf(-1f, 1f)) {
+                    xs.add(o[0] + ex * hw * sa + fx * hh * sb); ys.add(o[1] + ey * hw * sa + fy * hh * sb)
+                }
+                rc = RectF(xs.min(), ys.min(), xs.max(), ys.max())
+            } else {
+                rc = RectF(o[0] - bx[0] * k / 2, o[1] - bx[1] * k / 2, o[0] + bx[0] * k / 2, o[1] + bx[1] * k / 2)
+            }
+            if (rc.right < 0f || rc.left > w || rc.bottom < 0f || rc.top > h) continue
+            val front = ArrayList<List<FloatArray>>()
+            for (i in faces.indices) {
+                if (hidden[i]) continue
+                val pts = tp[i]
+                var zmax = -1e9f
+                for (v in faces[i].v) zmax = max(zmax, v[2])
+                if (zmax <= z + 0.03f) continue                  // sol, dalles, gazon : jamais devant le texte
+                var dsum = 0f; var mnx = Float.MAX_VALUE; var mxx = -Float.MAX_VALUE; var mny = Float.MAX_VALUE; var mxy = -Float.MAX_VALUE
+                for (q in pts) { dsum += q[2]; mnx = min(mnx, q[0]); mxx = max(mxx, q[0]); mny = min(mny, q[1]); mxy = max(mxy, q[1]) }
+                if (dsum / pts.size >= o[2] - 0.02f) continue    // plus loin que le texte
+                if (mxx < rc.left || mnx > rc.right || mxy < rc.top || mny > rc.bottom) continue
+                front.add(pts)
+            }
+            // Là où un mur le cache, le texte reste lisible mais estompé (on sait où il est, sans qu'il flotte devant le mur).
+            if (front.isNotEmpty()) {
+                c.save()
+                if (mat != null) { c.concat(mat); drawTextBlock(c, tx, flatPx, 80) }
+                else { c.translate(o[0], o[1]); drawTextBlock(c, tx, tx.size * k, 80) }
+                c.restore()
+            }
+            c.save()
+            for (pts in front) c.clipOutPath(polyPath(pts))
+            if (mat != null) { c.concat(mat); drawTextBlock(c, tx, flatPx) }
+            else { c.translate(o[0], o[1]); drawTextBlock(c, tx, tx.size * k) }
+            c.restore()
+        }
     }
 }
