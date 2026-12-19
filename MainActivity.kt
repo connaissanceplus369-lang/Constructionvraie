@@ -10,6 +10,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -31,17 +36,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,7 +63,13 @@ import kotlin.math.roundToInt
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme(colorScheme = lightColorScheme()) { Root() } }
+        setContent {
+            // la grande taille de texte du téléphone ne doit pas faire déborder les barres d'outils : on la limite à la taille normale
+            val d = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(d.density, minOf(d.fontScale, 1f))) {
+                MaterialTheme(colorScheme = lightColorScheme()) { Root() }
+            }
+        }
     }
 
     override fun onPause() {
@@ -551,25 +567,71 @@ fun MeasurePanel(p: Project) {
     )
 }
 
+/** Les niveaux du bâtiment : un seul bouton au-dessus du plan, qui déroule la liste. */
 @Composable
-fun LevelBar(p: Project) {
+fun LevelMenu(p: Project) {
     val ctx = LocalContext.current
-    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            IconGlyph(Ico.LEVELS, 24.dp, Color(0xFF0D2A6B))
-            for (k in p.lvMin..p.lvMax) {
-                val n = p.levelCount(k)
-                Chip(levelName(k) + (if (n > 0) " ($n)" else ""), p.level == k) { p.selectLevel(k) }
-            }
-            Chip("+ Étage", false) { Toast.makeText(ctx, p.addLevelUp(), Toast.LENGTH_SHORT).show() }
-            Chip("+ Sous-sol", false) { Toast.makeText(ctx, p.addLevelDown(), Toast.LENGTH_SHORT).show() }
-            if (p.canRemoveLevel(p.level)) Chip("Retirer ce niveau", false) { Toast.makeText(ctx, p.removeLevel(p.level), Toast.LENGTH_SHORT).show() }
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xF20D2A6B)).clickable { open = true }
+                .padding(horizontal = 9.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconGlyph(Ico.LEVELS, 18.dp, Color.White)
+            Spacer(Modifier.width(6.dp))
+            Text(levelName(p.level), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Spacer(Modifier.width(4.dp))
+            IconGlyph(Ico.CHEV, 16.dp, Color.White)
         }
-        Text(
-            "Vous dessinez au niveau : " + levelName(p.level) + (if (p.level > p.lvMin) "  ·  le niveau du dessous apparaît en gris" else ""),
-            fontSize = 11.sp, color = Color.Gray
-        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for (k in p.lvMax downTo p.lvMin) {
+                val n = p.levelCount(k)
+                DropdownMenuItem(
+                    text = { Text(levelName(k) + (if (n > 0) " ($n)" else "") + (if (k == p.level) "  ✔" else ""), fontWeight = if (k == p.level) FontWeight.Bold else FontWeight.Normal) },
+                    onClick = { p.selectLevel(k); open = false }
+                )
+            }
+            DropdownMenuItem(text = { Text("+ Ajouter un étage") }, onClick = { open = false; Toast.makeText(ctx, p.addLevelUp(), Toast.LENGTH_SHORT).show() })
+            DropdownMenuItem(text = { Text("+ Ajouter un sous-sol") }, onClick = { open = false; Toast.makeText(ctx, p.addLevelDown(), Toast.LENGTH_SHORT).show() })
+            if (p.canRemoveLevel(p.level)) {
+                DropdownMenuItem(text = { Text("Retirer ce niveau") }, onClick = { open = false; Toast.makeText(ctx, p.removeLevel(p.level), Toast.LENGTH_SHORT).show() })
+            }
+        }
     }
+}
+
+/** Petit bouton à icône seule pour la barre du haut. */
+@Composable
+fun BarIcon(ico: Ico, fill: Color? = null, onClick: () -> Unit) {
+    val back = fill ?: Color(0xFFEEF1F6)
+    val fore = if (fill != null) Color.White else Color(0xFF263238)
+    Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(back).clickable { onClick() }, contentAlignment = Alignment.Center) {
+        IconGlyph(ico, 22.dp, fore)
+    }
+}
+
+/** Petit bouton posé sur la vue 3D. */
+@Composable
+fun FloatChip(ico: Ico?, text: String, on: Boolean, onClick: () -> Unit) {
+    val fore = if (on) Color.White else Color(0xFF263238)
+    Row(
+        Modifier.clip(RoundedCornerShape(10.dp)).background(if (on) Color(0xF20D2A6B) else Color(0xEBFFFFFF)).clickable { onClick() }
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (ico != null) { IconGlyph(ico, 16.dp, fore); Spacer(Modifier.width(5.dp)) }
+        Text(text, color = fore, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+/** Bandeau d'information d'une ligne posé sur le plan (petit : il ne cache pas le dessin). */
+@Composable
+fun InfoPill(text: String, color: Long, maxLines: Int = 1) {
+    Text(
+        text, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = maxLines,
+        modifier = Modifier.background(Color(color), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp)
+    )
 }
 
 @Composable
@@ -579,12 +641,52 @@ fun FormeRow(sel: Forme, options: List<Forme>, onPick: (Forme) -> Unit) {
     }
 }
 
+/** Outils dont on peut choisir plusieurs éléments d'un coup (avec « Choisir » dans le panneau de l'outil). */
+private val PICKABLE = setOf(Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.COLUMN, Tool.DOOR, Tool.WINDOW, Tool.STAIR, Tool.ENTRY, Tool.DECO)
+
+/** Tout choisir / Aucun, et choisir d'un coup tous les murs, toutes les portes, toutes les fenêtres… du niveau. */
 @Composable
-fun SelectHint(p: Project) {
-    Text("Touchez des éléments pour les sélectionner (plusieurs possible). Retouchez-en un pour le retirer.", fontSize = 13.sp)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ToolBtn(Ico.CHECK, "Tout choisir", true, Modifier.width(96.dp)) { p.selectAll() }
-        ToolBtn(Ico.CLOSE, "Aucun", false, Modifier.width(72.dp)) { p.toggleSel(null) }
+fun SelectionBar(p: Project, tool: Tool) {
+    val kind: Tool? = if (tool in PICKABLE) tool else null
+    val n = p.countKind(kind)
+    val kinds = listOf(
+        Tool.WALL to "Murs", Tool.DOOR to "Portes", Tool.WINDOW to "Fenêtres", Tool.COLUMN to "Poteaux", Tool.SLAB to "Dalles",
+        Tool.SURFACE to "Gazon", Tool.DECO to "Objets", Tool.STAIR to "Escaliers", Tool.ENTRY to "Marches"
+    )
+    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("Tout choisir ($n)", false) { p.selectKind(kind) }
+        if (kind == null) {
+            kinds.forEach { (t, label) ->
+                val c = p.countKind(t)
+                if (c > 0) Chip("$label ($c)", false) { p.selectKind(t) }
+            }
+        }
+        Chip("Aucun", false) { p.toggleSel(null) }
+    }
+}
+
+@Composable
+fun ArrowBtn(rot: Float, onClick: () -> Unit) {
+    Box(Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF0D2A6B)).clickable { onClick() }, contentAlignment = Alignment.Center) {
+        Box(Modifier.rotate(rot)) { IconGlyph(Ico.ARROW, 22.dp, Color.White) }
+    }
+}
+
+/** Déplace ce qui est choisi, avec précision, par les flèches. */
+@Composable
+fun MovePad(p: Project) {
+    var step by remember { mutableFloatStateOf(0.1f) }
+    Text("Déplacer avec les flèches", fontSize = 12.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(0.01f to "1 cm", 0.05f to "5 cm", 0.1f to "10 cm", 0.5f to "50 cm").forEach { (v, t) -> Chip(t, step == v) { step = v } }
+        Spacer(Modifier.width(4.dp))
+        ArrowBtn(270f) { p.nudge(-step, 0f) }
+        ArrowBtn(0f) { p.nudge(0f, -step) }
+        ArrowBtn(180f) { p.nudge(0f, step) }
+        ArrowBtn(90f) { p.nudge(step, 0f) }
+    }
+    if (p.multi.any { it is Sel.W }) {
+        Chip("Murs reliés : " + (if (p.followLinked) "ils suivent" else "ils restent en place"), p.followLinked) { p.followLinked = !p.followLinked }
     }
 }
 
@@ -628,15 +730,18 @@ private fun MiniIcon(ico: Ico, color: Color, onClick: () -> Unit) {
 }
 
 @Composable
-fun PropsPanel(p: Project, tool: Tool, forme: Forme, onForme: (Forme) -> Unit) {
+fun PropsPanel(
+    p: Project, tool: Tool, forme: Forme, onForme: (Forme) -> Unit,
+    pickMode: Boolean, onPickMode: (Boolean) -> Unit,
+    open: Boolean, onOpen: (Boolean) -> Unit, big: Boolean, onBig: (Boolean) -> Unit
+) {
     val sel = p.sel
-    if (sel == null && tool !in listOf(Tool.SELECT, Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.DECO, Tool.COLUMN, Tool.DOOR, Tool.WINDOW, Tool.STAIR, Tool.ENTRY, Tool.DUPLICATE, Tool.MEASURE)) return
+    if (sel == null && tool !in PICKABLE && tool !in listOf(Tool.SELECT, Tool.MOVE, Tool.DUPLICATE, Tool.MEASURE)) return
     val ctxP = LocalContext.current
-    var open by remember { mutableStateOf(true) }
-    var big by remember { mutableStateOf(false) }
     val screenH = LocalConfiguration.current.screenHeightDp
-    // le panneau ne mange jamais plus d'un cinquième de l'écran (un peu plus de deux cinquièmes si on l'agrandit) : le plan reste visible
-    val maxH = maxOf(100f, screenH * (if (big) 0.42f else 0.20f)).dp
+    val choosing = pickMode && tool in PICKABLE
+    // fermé par défaut : le plan garde presque tout l'écran. Ouvert, le panneau reste sous un quart de l'écran (presque la moitié si on l'agrandit).
+    val maxH = maxOf(110f, screenH * (if (big) 0.45f else 0.26f)).dp
 
     // titre court de la barre, indication sous la barre, et possibilité de copier / supprimer
     var title = ""; var hint = ""; var deletable = false
@@ -650,7 +755,9 @@ fun PropsPanel(p: Project, tool: Tool, forme: Forme, onForme: (Forme) -> Unit) {
         sel is Sel.S -> { title = p.slabs.firstOrNull { it.id == sel.id }?.let { if (it.name != "Dalle") it.name + " choisie" else "Dalle choisie" } ?: "Surface choisie"; deletable = true }
         sel is Sel.D -> { title = "Objet choisi"; deletable = true }
         sel is Sel.T -> { title = if (p.stairs.firstOrNull { it.id == sel.id }?.kind?.entry == true) "Marches d'entrée choisies" else "Escalier choisi"; deletable = true }
-        tool == Tool.SELECT -> { title = "Choisir" }
+        tool == Tool.SELECT -> { title = "Choisir"; hint = "Touchez des éléments pour les choisir (plusieurs possible). Retouchez-en un pour le retirer." }
+        tool == Tool.MOVE -> { title = "Déplacer"; hint = "Faites glisser un élément. Si plusieurs sont choisis, touchez l'un d'eux : tous bougent ensemble. À deux doigts : zoom et déplacement de la vue." }
+        choosing -> { title = "Choisir · " + tool.label; hint = "Touchez pour choisir (plusieurs possible). Retouchez pour retirer." }
         tool == Tool.WALL -> { title = "Mur"; hint = "Choisissez la forme puis tracez au doigt" }
         tool == Tool.SLAB -> { title = "Dalle"; hint = "Choisissez la forme puis tracez" }
         tool == Tool.SURFACE -> { title = "Gazon, tapis, sols"; hint = "Choisissez la forme puis tracez" }
@@ -662,25 +769,37 @@ fun PropsPanel(p: Project, tool: Tool, forme: Forme, onForme: (Forme) -> Unit) {
         tool == Tool.ENTRY -> { title = "Marches d'entrée"; hint = "Touchez le plan près d'une porte, elles se calent contre le mur" }
     }
 
-    // barre du panneau : toujours visible, très mince
+    // barre du panneau : toujours visible, très mince ; on la touche pour dérouler les réglages
     Row(
         Modifier.fillMaxWidth().background(Color(0xFFEEF1F6)).padding(horizontal = 10.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Text(title, Modifier.weight(1f), fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text(title, Modifier.weight(1f).clickable { onOpen(!open) }.padding(vertical = 6.dp), fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         if (deletable) {
             MiniIcon(Ico.COPY, Color(0xFF0D2A6B)) { Toast.makeText(ctxP, p.duplicateSelection(0.5f, 0.5f), Toast.LENGTH_SHORT).show() }
             MiniIcon(Ico.TRASH, Color(0xFFD32F2F)) { p.deleteSel() }
         }
         if (open) {
-            Chip(if (big) "Plus petit" else "Agrandir", false) { big = !big }
+            Chip(if (big) "Plus petit" else "Agrandir", false) { onBig(!big) }
         }
-        Chip(if (open) "Réduire" else "Afficher", open) { open = !open }
+        Chip(if (open) "Réduire" else "Réglages", open) { onOpen(!open) }
     }
     if (!open) return
     Column(Modifier.fillMaxWidth().heightIn(max = maxH).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 2.dp)) {
         if (hint.isNotEmpty()) Text(hint, fontSize = 12.sp, color = Color(0xFF455A64))
-        if (tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE) AddSubRow(p)
+        // dans chaque outil : ajouter de nouveaux éléments, ou choisir ceux qui existent (un seul, plusieurs, tous)
+        if (tool in PICKABLE) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Mode", fontSize = 12.sp)
+                Chip("Ajouter", !pickMode) { onPickMode(false) }
+                Chip("Choisir", pickMode) { onPickMode(true) }
+            }
+        }
+        if (!choosing && (tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE)) AddSubRow(p)
+        if (choosing || tool == Tool.SELECT || tool == Tool.MOVE) {
+            SelectionBar(p, tool)
+            if (p.multi.isNotEmpty()) MovePad(p)
+        }
         when {
             tool == Tool.DUPLICATE -> DuplicatePanel(p)
             tool == Tool.MEASURE -> MeasurePanel(p)
@@ -691,7 +810,7 @@ fun PropsPanel(p: Project, tool: Tool, forme: Forme, onForme: (Forme) -> Unit) {
             sel is Sel.S -> p.slabs.firstOrNull { it.id == sel.id }?.let { SlabPanel(it, p) { n -> p.updateSlab(n) } }
             sel is Sel.D -> p.decos.firstOrNull { it.id == sel.id }?.let { DecoPanel(it, p) { n -> p.updateDeco(n) } }
             sel is Sel.T -> p.stairs.firstOrNull { it.id == sel.id }?.let { StairPanel(it) { n -> p.updateStair(n) } }
-            tool == Tool.SELECT -> SelectHint(p)
+            tool == Tool.SELECT || tool == Tool.MOVE || choosing -> {}
             tool == Tool.WALL -> {
                 FormeRow(forme, Forme.values().toList(), onForme)
                 Chip("Équerre auto 90° : " + (if (p.squareOn) "oui" else "non"), p.squareOn) { p.squareOn = !p.squareOn }
@@ -800,6 +919,14 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
     var zoom by remember { mutableFloatStateOf(1f) }
     var facade by remember { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
+    var more by remember { mutableStateOf(false) }
+    var full by remember { mutableStateOf(false) }          // plein écran : le plan seul, sans aucune barre
+    var pickMode by remember { mutableStateOf(false) }      // dans un outil : choisir des éléments au lieu d'en ajouter
+    var panelOpen by remember { mutableStateOf(false) }     // panneau de réglages du plan : fermé au départ
+    var panelBig by remember { mutableStateOf(false) }
+    var dims3d by remember { mutableIntStateOf(0) }         // mesures en 3D : 0 aucune, 1 principales, 2 avec le détail des murs
+    var set3d by remember { mutableStateOf(false) }
+    var roofOpen by remember { mutableStateOf(true) }
     val orbit: (Offset, Float) -> Unit = { pan, z ->
         yaw += pan.x * 0.01f
         pitch = (pitch + pan.y * 0.01f).coerceIn(0.05f, 1.5f)
@@ -808,116 +935,151 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
     fun toast(ok: Boolean, dest: String) =
         Toast.makeText(ctx, if (ok) "Enregistré : $dest" else "Échec de l'enregistrement", Toast.LENGTH_LONG).show()
 
-    BackHandler(enabled = true) { if (tab != 0) tab = 0 else onHome() }
+    BackHandler(enabled = true) { if (full) full = false else if (tab != 0) tab = 0 else onHome() }
+    val hide = full && tab == 0
 
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            Image(painterResource(R.drawable.ic_launcher), null, Modifier.size(34.dp))
-            Spacer(Modifier.width(8.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Conception de Plan", fontSize = 11.sp, color = Color.Gray)
-                Text(projName, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-            }
-            ToolBtn(Ico.FOLDER, "Projets", false, Modifier.width(66.dp)) { onHome() }
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            ToolBtn(Ico.UNDO, "Retour", false, Modifier.weight(1f)) { project.undo() }
-            ToolBtn(Ico.REDO, "Rétablir", false, Modifier.weight(1f)) {
-                if (project.canRedo) project.redo()
-                else Toast.makeText(ctx, "Rien à rétablir : « Retour » n'a rien annulé", Toast.LENGTH_SHORT).show()
-            }
-            ToolBtn(Ico.TRASH, "Supprimer", false, Modifier.weight(1f), Color(0xFFD32F2F)) {
-                if (project.sel != null) project.deleteSel()
-                else Toast.makeText(ctx, "Avec l'outil Choisir, touchez un élément du plan, puis appuyez sur Supprimer", Toast.LENGTH_LONG).show()
-            }
-            ToolBtn(Ico.SAVE, "Enregistrer", false, Modifier.weight(1f), Color(0xFF2E7D32)) {
-                Store.save(ctx, projName, project)
-                Toast.makeText(ctx, "Projet « $projName » enregistré", Toast.LENGTH_LONG).show()
-            }
-            Box(Modifier.weight(1f)) {
-                ToolBtn(Ico.EXPORT, "Exporter", false, Modifier.fillMaxWidth()) { menu = true }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    val imgDir = "Images/ConceptionDePlan/$projName"
-                    val docDir = "Téléchargements/ConceptionDePlan/$projName"
-                    DropdownMenuItem(text = { Text("Plan 2D (image)") }, onClick = {
-                        menu = false
-                        val lvs = Export.usedLevels(project)
-                        toast(lvs.all { k -> Export.savePng(ctx, Export.planBitmap(project, k, lvs.size > 1), if (lvs.size > 1) "plan2d_niveau$k" else "plan2d", projName) }, imgDir)
-                    })
-                    DropdownMenuItem(text = { Text("Plan 2D (PDF)") }, onClick = {
-                        menu = false; toast(Export.savePdf(ctx, project, yaw, pitch, zoom, projName, true), docDir)
-                    })
-                    DropdownMenuItem(text = { Text("Vue 3D (image)") }, onClick = {
-                        menu = false; toast(Export.savePng(ctx, Export.view3dBitmap(project, yaw, pitch, zoom), "vue3d", projName), imgDir)
-                    })
-                    DropdownMenuItem(text = { Text("4 façades (images)") }, onClick = {
-                        menu = false
-                        toast(FACADES.all { (n, a) -> Export.savePng(ctx, Export.facadeBitmap(project, n, a), "facade_$n", projName) }, imgDir)
-                    })
-                    DropdownMenuItem(text = { Text("Projet complet (PDF)") }, onClick = {
-                        menu = false; toast(Export.savePdf(ctx, project, yaw, pitch, zoom, projName), docDir)
-                    })
-                    DropdownMenuItem(text = { Text("Copie de sauvegarde du plan") }, onClick = {
-                        menu = false; toast(Export.saveJson(ctx, project, projName), docDir)
-                    })
+        if (!hide) {
+            // barre du haut : une seule ligne
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Image(painterResource(R.drawable.ic_launcher), null, Modifier.size(30.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Conception de Plan", fontSize = 9.sp, color = Color.Gray, maxLines = 1)
+                    Text(projName, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+                BarIcon(Ico.UNDO) { project.undo() }
+                BarIcon(Ico.REDO) {
+                    if (project.canRedo) project.redo()
+                    else Toast.makeText(ctx, "Rien à rétablir : « Retour » n'a rien annulé", Toast.LENGTH_SHORT).show()
+                }
+                BarIcon(Ico.SAVE, Color(0xFF2E7D32)) {
+                    Store.save(ctx, projName, project)
+                    Toast.makeText(ctx, "Projet « $projName » enregistré", Toast.LENGTH_LONG).show()
+                }
+                Box {
+                    BarIcon(Ico.EXPORT) { menu = true }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        val imgDir = "Images/ConceptionDePlan/$projName"
+                        val docDir = "Téléchargements/ConceptionDePlan/$projName"
+                        DropdownMenuItem(text = { Text("Plan 2D (image)") }, onClick = {
+                            menu = false
+                            val lvs = Export.usedLevels(project)
+                            toast(lvs.all { k -> Export.savePng(ctx, Export.planBitmap(project, k, lvs.size > 1), if (lvs.size > 1) "plan2d_niveau$k" else "plan2d", projName) }, imgDir)
+                        })
+                        DropdownMenuItem(text = { Text("Plan 2D (PDF)") }, onClick = {
+                            menu = false; toast(Export.savePdf(ctx, project, yaw, pitch, zoom, projName, true), docDir)
+                        })
+                        DropdownMenuItem(text = { Text("Vue 3D (image)") }, onClick = {
+                            menu = false; toast(Export.savePng(ctx, Export.view3dBitmap(project, yaw, pitch, zoom, dims3d), "vue3d", projName), imgDir)
+                        })
+                        DropdownMenuItem(text = { Text("4 façades (images)") }, onClick = {
+                            menu = false
+                            toast(FACADES.all { (n, a) -> Export.savePng(ctx, Export.facadeBitmap(project, n, a), "facade_$n", projName) }, imgDir)
+                        })
+                        DropdownMenuItem(text = { Text("Projet complet (PDF)") }, onClick = {
+                            menu = false; toast(Export.savePdf(ctx, project, yaw, pitch, zoom, projName), docDir)
+                        })
+                        DropdownMenuItem(text = { Text("Copie de sauvegarde du plan") }, onClick = {
+                            menu = false; toast(Export.saveJson(ctx, project, projName), docDir)
+                        })
+                    }
+                }
+                Box {
+                    BarIcon(Ico.MORE) { more = true }
+                    DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                        DropdownMenuItem(text = { Text("Mes projets") }, onClick = { more = false; onHome() })
+                        DropdownMenuItem(text = { Text("Plan en plein écran") }, onClick = { more = false; tab = 0; full = true })
+                        DropdownMenuItem(text = { Text("Supprimer la sélection", color = Color(0xFFD32F2F)) }, onClick = {
+                            more = false
+                            if (project.sel != null) project.deleteSel()
+                            else Toast.makeText(ctx, "Avec l'outil Choisir, touchez un élément du plan, puis supprimez-le", Toast.LENGTH_LONG).show()
+                        })
+                    }
                 }
             }
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(Ico.PLAN2D to "Plan 2D", Ico.CUBE to "Vue 3D", Ico.FACADE to "Façades", Ico.ROOF to "Toit", Ico.IMAGE to "Image").forEachIndexed { i, t ->
-                ToolBtn(t.first, t.second, tab == i, Modifier.weight(1f)) { tab = i; project.sel = null; project.healJunctions() }
+            // onglets : le onglet actif montre son nom, les autres seulement leur icône
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                listOf(Ico.PLAN2D to "Plan 2D", Ico.CUBE to "Vue 3D", Ico.FACADE to "Façades", Ico.ROOF to "Toit", Ico.IMAGE to "Image").forEachIndexed { i, t ->
+                    val on = tab == i
+                    Row(
+                        Modifier.weight(if (on) 2.3f else 1f).height(32.dp).clip(RoundedCornerShape(10.dp))
+                            .background(if (on) Color(0xFF0D2A6B) else Color(0xFFEEF1F6))
+                            .clickable { tab = i; project.sel = null; project.healJunctions() },
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center
+                    ) {
+                        IconGlyph(t.first, 18.dp, if (on) Color.White else Color(0xFF263238))
+                        if (on) {
+                            Spacer(Modifier.width(5.dp))
+                            Text(t.second, fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                }
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
-                0 -> Column(Modifier.fillMaxSize()) {
-                    LevelBar(project)
-                    Box(Modifier.weight(1f).fillMaxWidth()) { PlanEditor(project, tool, forme) }
-                }
-                1 -> Column(Modifier.fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Style de la maison", Modifier.weight(1f))
-                        HouseStyle.values().forEach { st ->
-                            Chip(st.label, project.style == st) { project.style = st; Store.save(ctx, projName, project) }
+                0 -> PlanEditor(project, tool, forme, pickMode, full) { full = !full }
+                1 -> Box(Modifier.fillMaxSize()) {
+                    Scene(project, yaw, pitch, zoom, false, Modifier.fillMaxSize(), orbit, dims3d)
+                    Column(Modifier.align(Alignment.TopStart).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FloatChip(Ico.RULER, "Mesures", dims3d > 0) { dims3d = if (dims3d == 0) 1 else 0 }
+                            if (dims3d > 0) FloatChip(null, "Détail des murs", dims3d == 2) { dims3d = if (dims3d == 2) 1 else 2 }
+                            FloatChip(Ico.CUBE, "Réglages", set3d) { set3d = !set3d }
+                        }
+                        if (set3d) {
+                            Column(Modifier.widthIn(max = 340.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xF5FFFFFF)).padding(10.dp)) {
+                                Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("Style", fontSize = 12.sp)
+                                    HouseStyle.values().forEach { st ->
+                                        Chip(st.label, project.style == st) { project.style = st; Store.save(ctx, projName, project) }
+                                    }
+                                }
+                                val usedLv = (project.lvMin..project.lvMax).filter { project.levelCount(it) > 0 }
+                                if (usedLv.size > 1) {
+                                    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("Jusqu'à", fontSize = 12.sp)
+                                        Chip("Tous", project.viewTo >= 99) { project.viewTo = 99 }
+                                        usedLv.forEach { k -> Chip(levelName(k), project.viewTo == k) { project.viewTo = k } }
+                                    }
+                                    LabeledSlider("Hauteur d'étage", project.floorH, 2.4f..4.5f, { "%.2f m".format(it) }) { project.floorH = it }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Toit", Modifier.weight(1f), fontSize = 13.sp)
+                                    Switch(checked = project.roof.enabled, onCheckedChange = { project.roof = project.roof.copy(enabled = it) })
+                                }
+                            }
                         }
                     }
-                    val usedLv = (project.lvMin..project.lvMax).filter { project.levelCount(it) > 0 }
-                    if (usedLv.size > 1) {
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Afficher jusqu'à", fontSize = 13.sp)
-                            Chip("Tous les niveaux", project.viewTo >= 99) { project.viewTo = 99 }
-                            usedLv.forEach { k -> Chip(levelName(k), project.viewTo == k) { project.viewTo = k } }
-                        }
-                        Box(Modifier.padding(horizontal = 12.dp)) {
-                            LabeledSlider("Hauteur d'étage", project.floorH, 2.4f..4.5f, { "%.2f m".format(it) }) { project.floorH = it }
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Toit", Modifier.weight(1f))
-                        Switch(checked = project.roof.enabled, onCheckedChange = { project.roof = project.roof.copy(enabled = it) })
-                    }
-                    Scene(project, yaw, pitch, zoom, false, Modifier.weight(1f).fillMaxWidth(), orbit)
                 }
                 2 -> Column(Modifier.fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FACADES.forEachIndexed { i, f ->
-                            ToolBtn(Ico.FACADE, f.first, facade == i, Modifier.weight(1f)) { facade = i }
-                        }
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FACADES.forEachIndexed { i, f -> Chip("Façade " + f.first, facade == i) { facade = i } }
                     }
-                    Text("Façade ${facade + 1} : côté ${FACADES[facade].first}", Modifier.padding(horizontal = 12.dp), fontSize = 13.sp)
                     Scene(project, FACADES[facade].second, 0f, 1f, true, Modifier.weight(1f).fillMaxWidth())
                 }
                 3 -> Column(Modifier.fillMaxSize()) {
                     Scene(project, yaw, pitch, zoom, false, Modifier.weight(1f).fillMaxWidth(), orbit)
-                    RoofPanel(project)
+                    Row(
+                        Modifier.fillMaxWidth().background(Color(0xFFEEF1F6)).padding(horizontal = 10.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Réglages du toit", Modifier.weight(1f).clickable { roofOpen = !roofOpen }.padding(vertical = 6.dp), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Chip(if (roofOpen) "Réduire" else "Afficher", roofOpen) { roofOpen = !roofOpen }
+                    }
+                    if (roofOpen) RoofPanel(project)
                 }
                 else -> ImageTab(project, projName) { tab = 0 }
             }
         }
-        if (tab == 0) {
-            PropsPanel(project, tool, forme, onForme)
+        if (tab == 0 && !hide) {
+            PropsPanel(project, tool, forme, onForme, pickMode, { pickMode = it }, panelOpen, { panelOpen = it }, panelBig, { panelBig = it })
             ToolRail(tool) { t ->
                 tool = t
+                pickMode = false
                 if (t != Tool.SELECT && t != Tool.MOVE && t != Tool.DUPLICATE) project.sel = null
                 if (t != Tool.MEASURE) project.clearMeasures()
             }
@@ -926,14 +1088,14 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
 }
 
 @Composable
-fun Scene(p: Project, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, modifier: Modifier, onGesture: (Offset, Float) -> Unit = { _, _ -> }) {
+fun Scene(p: Project, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, modifier: Modifier, onGesture: (Offset, Float) -> Unit = { _, _ -> }, dims: Int = 0) {
     Canvas(modifier.clipToBounds().pointerInput(Unit) { detectTransformGestures { _, pan, z, _ -> onGesture(pan, z) } }) {
-        drawIntoCanvas { Render.view3d(it.nativeCanvas, p, size.width, size.height, yaw, pitch, zoom, ortho) }
+        drawIntoCanvas { Render.view3d(it.nativeCanvas, p, size.width, size.height, yaw, pitch, zoom, ortho, dims) }
     }
 }
 
 @Composable
-fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
+fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Boolean, onFull: () -> Unit) {
     val ctx = LocalContext.current
     var scale by remember { mutableFloatStateOf(70f) }
     var off by remember { mutableStateOf(Offset(60f, 60f)) }
@@ -960,14 +1122,38 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
 
     Box(Modifier.fillMaxSize()) {
         Canvas(
-            Modifier.fillMaxSize().clipToBounds().onSizeChanged { vs = it }.pointerInput(tool, forme) {
-                when (tool) {
-                    Tool.PAN -> detectTransformGestures { centroid, pan, z, _ ->
+            Modifier.fillMaxSize().clipToBounds().onSizeChanged { vs = it }
+            // à deux doigts : zoom et déplacement de la vue, dans tous les outils
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    do {
+                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        if (ev.changes.count { it.pressed } >= 2) {
+                            val z = ev.calculateZoom(); val pan = ev.calculatePan(); val ctr = ev.calculateCentroid(true)
+                            if (z != 1f || pan != Offset.Zero) {
+                                val ns = (scale * z).coerceIn(15f, 300f)
+                                off = ctr - (ctr - off) * (ns / scale) + pan
+                                scale = ns
+                            }
+                            ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                        }
+                    } while (ev.changes.any { it.pressed })
+                }
+            }
+            .pointerInput(tool, forme, pickMode) {
+                val selecting = pickMode && tool in PICKABLE
+                when {
+                    tool == Tool.PAN -> detectTransformGestures { centroid, pan, z, _ ->
                         val ns = (scale * z).coerceIn(15f, 300f)
                         off = centroid - (centroid - off) * (ns / scale) + pan
                         scale = ns
                     }
-                    Tool.WALL, Tool.SLAB, Tool.SURFACE -> detectDragGestures(
+                    selecting -> detectTapGestures { o ->
+                        val w = toW(o)
+                        p.toggleSel(p.pick(w.x, w.y, only = tool))
+                    }
+                    tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE -> detectDragGestures(
                         onDragStart = { o ->
                             val w = toW(o); val (x, y) = p.snap(w.x, w.y)
                             anchor = Offset(x, y); draftPts = emptyList(); draft = emptyList()
@@ -1012,11 +1198,12 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
                         },
                         onDragCancel = { draft = emptyList(); draftPts = emptyList(); square = false }
                     )
-                    Tool.MOVE -> detectDragGestures(
+                    tool == Tool.MOVE -> detectDragGestures(
                         onDragStart = { o -> val w = toW(o); moving = p.moveBegin(w.x, w.y, maxOf(0.3f, 26.dp.toPx() / scale)) },
-                        onDrag = { ch, drag ->
+                        onDrag = { ch, _ ->
+                            // seul ce qui est choisi bouge : un doigt posé dans le vide ne déplace plus la vue (deux doigts pour la vue)
                             ch.consume()
-                            if (moving) { val w = toW(ch.position); p.moveTo(w.x, w.y) } else off = off + drag
+                            if (moving) { val w = toW(ch.position); p.moveTo(w.x, w.y) }
                         },
                         onDragEnd = { if (moving) p.moveFinish(); moving = false },
                         onDragCancel = { if (moving) p.moveFinish(); moving = false }
@@ -1042,64 +1229,53 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme) {
             p.viewCenter = vc.x to vc.y
             drawIntoCanvas { Render.plan(it.nativeCanvas, p, size.width, size.height, scale, off.x, off.y, draft, p.multi, if (p.subtractOn) 0x88D32F2F.toInt() else 0x881E88E5.toInt()) }
         }
-        if (draftPts.isEmpty() && p.multi.size == 1) {
-            val ss = p.multi[0]
-            val info: String? = when (ss) {
-                is Sel.W -> p.walls.firstOrNull { it.id == ss.id }?.let { "Longueur %.2f m  ·  Épaisseur %d cm  ·  Hauteur %.2f m".format(it.len, (it.t * 100).roundToInt(), it.h) }
-                is Sel.O -> p.openings.firstOrNull { it.id == ss.id }?.let { "Largeur %.2f m  ·  Hauteur %.2f m  ·  Allège %.2f m".format(it.w, it.h, it.sill) }
-                is Sel.C -> p.columns.firstOrNull { it.id == ss.id }?.let { "Largeur %d cm  ·  Profondeur %d cm  ·  Hauteur %.2f m".format((it.size * 100).roundToInt(), (it.depth * 100).roundToInt(), it.h) }
-                is Sel.S -> p.slabs.firstOrNull { it.id == ss.id }?.let { sl ->
-                    val bw = sl.pts.maxOf { q -> q.first } - sl.pts.minOf { q -> q.first }
-                    val bd = sl.pts.maxOf { q -> q.second } - sl.pts.minOf { q -> q.second }
-                    "Longueur %.2f m × Largeur %.2f m  ·  Épaisseur %d cm  ·  %.1f m²".format(bw, bd, (sl.t * 100).roundToInt(), polyArea(sl.pts))
+        // en haut à gauche : le niveau (menu déroulant) puis, en dessous, de petits bandeaux d'une ligne
+        Column(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 56.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LevelMenu(p)
+            if (draftPts.isEmpty() && p.multi.size == 1) {
+                val ss = p.multi[0]
+                val info: String? = when (ss) {
+                    is Sel.W -> p.walls.firstOrNull { it.id == ss.id }?.let { "Long. %.2f m · Ép. %d cm · H %.2f m".format(it.len, (it.t * 100).roundToInt(), it.h) }
+                    is Sel.O -> p.openings.firstOrNull { it.id == ss.id }?.let { "Larg. %.2f m · H %.2f m · Allège %.2f m".format(it.w, it.h, it.sill) }
+                    is Sel.C -> p.columns.firstOrNull { it.id == ss.id }?.let { "%d × %d cm · H %.2f m".format((it.size * 100).roundToInt(), (it.depth * 100).roundToInt(), it.h) }
+                    is Sel.S -> p.slabs.firstOrNull { it.id == ss.id }?.let { sl ->
+                        val bw = sl.pts.maxOf { q -> q.first } - sl.pts.minOf { q -> q.first }
+                        val bd = sl.pts.maxOf { q -> q.second } - sl.pts.minOf { q -> q.second }
+                        "%.2f × %.2f m · Ép. %d cm · %.1f m²".format(bw, bd, (sl.t * 100).roundToInt(), polyArea(sl.pts))
+                    }
+                    is Sel.D -> p.decos.firstOrNull { it.id == ss.id }?.let { "%.2f × %.2f m · H %.2f m".format(it.w, it.d, it.h) }
+                    is Sel.T -> p.stairs.firstOrNull { it.id == ss.id }?.let { st ->
+                        if (st.kind.entry) "%s · %d marches · Palier %.2f m".format(st.kind.label, st.steps, st.landing)
+                        else "%s · %d marches · Montée %.2f m".format(st.kind.label, st.steps, st.rise)
+                    }
                 }
-                is Sel.D -> p.decos.firstOrNull { it.id == ss.id }?.let { "Largeur %.2f m  ·  Profondeur %.2f m  ·  Hauteur %.2f m".format(it.w, it.d, it.h) }
-                is Sel.T -> p.stairs.firstOrNull { it.id == ss.id }?.let { st ->
-                    if (st.kind.entry) "%s  ·  %d marches  ·  Palier %.2f m".format(st.kind.label, st.steps, st.landing)
-                    else "%s  ·  %d marches  ·  Montée %.2f m".format(st.kind.label, st.steps, st.rise)
+                if (info != null) InfoPill(info, 0xD92E7D32)
+            }
+            if (tool == Tool.MEASURE && p.measureInfo.isNotEmpty()) InfoPill(p.measureInfo, 0xDDD81B60, 3)
+            if (draftPts.size >= 2 && (tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE)) {
+                val bw = draftPts.maxOf { it.first } - draftPts.minOf { it.first }
+                val bh = draftPts.maxOf { it.second } - draftPts.minOf { it.second }
+                val th = (p.tplWall.t * 100).roundToInt()
+                val live = if (forme == Forme.LINE && tool == Tool.WALL) {
+                    val a = draftPts[0]; val b = draftPts[1]
+                    val ang = ((Math.toDegrees(atan2((b.second - a.second).toDouble(), (b.first - a.first).toDouble())) + 360.0) % 360.0).roundToInt()
+                    "Long. %.2f m · Angle %d° · Ép. %d cm".format(hypot(bw, bh), ang, th) + (if (square) " · 90° ✔" else "")
+                } else if (tool == Tool.SLAB || tool == Tool.SURFACE) {
+                    "%.2f × %.2f m · %.1f m²".format(bw, bh, polyArea(draftPts))
+                } else {
+                    "%.2f × %.2f m · Ép. %d cm".format(bw, bh, th)
                 }
+                InfoPill(live, 0xDD0D2A6B)
             }
-            if (info != null) {
-                Text(
-                    "📏 " + info, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 64.dp)
-                        .background(Color(0xDD2E7D32), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp)
-                )
-            }
-        }
-        if (tool == Tool.MEASURE && p.measureInfo.isNotEmpty()) {
-            Text(
-                "📏 " + p.measureInfo, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 64.dp)
-                    .background(Color(0xDDD81B60), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp)
-            )
-        }
-        if (draftPts.size >= 2 && (tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE)) {
-            val bw = draftPts.maxOf { it.first } - draftPts.minOf { it.first }
-            val bh = draftPts.maxOf { it.second } - draftPts.minOf { it.second }
-            val th = (p.tplWall.t * 100).roundToInt()
-            val live = if (forme == Forme.LINE && tool == Tool.WALL) {
-                val a = draftPts[0]; val b = draftPts[1]
-                val ang = ((Math.toDegrees(atan2((b.second - a.second).toDouble(), (b.first - a.first).toDouble())) + 360.0) % 360.0).roundToInt()
-                "Longueur %.2f m  ·  Angle %d°  ·  Épaisseur %d cm".format(hypot(bw, bh), ang, th) + (if (square) "  ·  Équerre 90° ✔" else "")
-            } else if (tool == Tool.SLAB || tool == Tool.SURFACE) {
-                "Largeur %.2f m × Profondeur %.2f m  ·  Surface %.1f m²".format(bw, bh, polyArea(draftPts))
-            } else {
-                "Largeur %.2f m × Profondeur %.2f m  ·  Épaisseur %d cm".format(bw, bh, th)
-            }
-            Text(
-                live, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
-                    .background(Color(0xDD0D2A6B), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp)
-            )
         }
         Column(Modifier.align(Alignment.TopEnd).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            RoundIcon(Ico.ZOOM_IN) { zoomBy(1.25f) }
-            RoundIcon(Ico.ZOOM_OUT) { zoomBy(0.8f) }
-            RoundIcon(Ico.FIT) {
+            RoundIcon(Ico.ZOOM_IN, 38.dp) { zoomBy(1.25f) }
+            RoundIcon(Ico.ZOOM_OUT, 38.dp) { zoomBy(0.8f) }
+            RoundIcon(Ico.FIT, 38.dp) {
                 val (s, ox, oy) = Render.fitPlan(p, vs.width.toFloat(), vs.height.toFloat())
                 scale = s.coerceIn(15f, 300f); off = Offset(ox, oy)
             }
+            RoundIcon(Ico.FULL, 38.dp) { onFull() }
         }
     }
 }

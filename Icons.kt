@@ -10,7 +10,7 @@ import android.graphics.RectF
 enum class Ico {
     SELECT, MOVE, PAN, ERASE, WALL, COLUMN, SLAB, DOOR, WINDOW, STAIR, ENTRY, SURFACE, DECO,
     IMAGE, UNDO, TRASH, SAVE, EXPORT, FOLDER, PLAN2D, CUBE, FACADE, ROOF,
-    ZOOM_IN, ZOOM_OUT, FIT, PLUS, MINUS, CHECK, SCAN, FLIP, COPY, CLOSE, LEVELS, RULER, REDO
+    ZOOM_IN, ZOOM_OUT, FIT, PLUS, MINUS, CHECK, SCAN, FLIP, COPY, CLOSE, LEVELS, RULER, REDO, MORE, FULL, ARROW, CHEV
 }
 
 object Icons {
@@ -127,6 +127,13 @@ object Icons {
                 curve(20f, 9f, 11f, 9f, 11f, 9f, 9.5f, 9f); curve(9.5f, 9f, 5.5f, 9f, 3.5f, 11.5f, 3.5f, 15f)
                 curve(3.5f, 15f, 3.5f, 18.5f, 6f, 20f, 9.5f, 20f); line(9.5f, 20f, 14f, 20f)
             }
+            Ico.MORE -> { dot(12f, 5f, 2f); dot(12f, 12f, 2f); dot(12f, 19f, 2f) }
+            Ico.FULL -> {
+                poly(false, false, 4f, 9f, 4f, 4f, 9f, 4f); poly(false, false, 15f, 4f, 20f, 4f, 20f, 9f)
+                poly(false, false, 20f, 15f, 20f, 20f, 15f, 20f); poly(false, false, 9f, 20f, 4f, 20f, 4f, 15f)
+            }
+            Ico.ARROW -> { line(12f, 20f, 12f, 5f); poly(false, false, 6f, 11f, 12f, 5f, 18f, 11f) }
+            Ico.CHEV -> poly(false, false, 6f, 9f, 12f, 15f, 18f, 9f)
             Ico.TRASH -> {
                 line(4f, 7f, 20f, 7f); poly(false, false, 9f, 7f, 9f, 4.5f, 15f, 4.5f, 15f, 7f)
                 poly(true, true, 6f, 7f, 7.2f, 20.5f, 16.8f, 20.5f, 18f, 7f)

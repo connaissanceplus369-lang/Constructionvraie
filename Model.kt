@@ -253,6 +253,35 @@ class Project {
             slabs.filter { it.lv == level }.map { Sel.S(it.id) } + decos.filter { it.lv == level }.map { Sel.D(it.id) } +
             stairs.filter { it.lv == level }.map { Sel.T(it.id) }
     }
+
+    /** Tous les éléments d'un même genre sur le niveau (murs, portes, fenêtres, poteaux, dalles, gazon, objets, escaliers, marches). */
+    private fun kindList(tool: Tool): List<Sel> {
+        val lv = level
+        return when (tool) {
+            Tool.WALL -> walls.filter { it.lv == lv }.map { Sel.W(it.id) }
+            Tool.DOOR, Tool.WINDOW -> {
+                val ty = if (tool == Tool.DOOR) OType.DOOR else OType.WINDOW
+                openings.filter { o -> o.type == ty && walls.any { it.id == o.wallId && it.lv == lv } }.map { Sel.O(it.id) }
+            }
+            Tool.COLUMN -> columns.filter { it.lv == lv }.map { Sel.C(it.id) }
+            Tool.SLAB -> slabs.filter { it.lv == lv && it.name == "Dalle" }.map { Sel.S(it.id) }
+            Tool.SURFACE -> slabs.filter { it.lv == lv && it.name != "Dalle" }.map { Sel.S(it.id) }
+            Tool.DECO -> decos.filter { it.lv == lv }.map { Sel.D(it.id) }
+            Tool.STAIR -> stairs.filter { it.lv == lv && !it.kind.entry }.map { Sel.T(it.id) }
+            Tool.ENTRY -> stairs.filter { it.lv == lv && it.kind.entry }.map { Sel.T(it.id) }
+            else -> emptyList()
+        }
+    }
+
+    /** Choisit d'un coup tous les éléments du genre de l'outil (null = tout le niveau). */
+    fun selectKind(tool: Tool?) {
+        if (tool == null) selectAll() else multi = kindList(tool)
+    }
+
+    fun countKind(tool: Tool?): Int =
+        if (tool == null) walls.count { it.lv == level } + columns.count { it.lv == level } + slabs.count { it.lv == level } +
+            decos.count { it.lv == level } + stairs.count { it.lv == level }
+        else kindList(tool).size
     var tplWall by mutableStateOf(Wall(0, 0f, 0f, 0f, 0f))
     var tplCol by mutableStateOf(Poteau(0, 0f, 0f))
     var tplSlab by mutableStateOf(Slab(0, emptyList()))
@@ -1372,10 +1401,26 @@ class Project {
         return c
     }
 
-    fun pick(x: Float, y: Float, wallR: Float = 0.35f): Sel? {
-        openings.firstOrNull { op -> opCenter(op)?.let { hypot(x - it.first, y - it.second) < op.w / 2 } ?: false }?.let { return Sel.O(it.id) }
-        columns.firstOrNull { it.lv == level && abs(x - it.x) <= it.size / 2 + 0.1f && abs(y - it.y) <= it.depth / 2 + 0.1f }?.let { return Sel.C(it.id) }
+    /** only : si un outil est donné, on ne touche que les éléments de son genre (ex. WINDOW = seulement les fenêtres). */
+    fun pick(x: Float, y: Float, wallR: Float = 0.35f, only: Tool? = null): Sel? {
+        if (only == null || only == Tool.DOOR || only == Tool.WINDOW) {
+            openings.firstOrNull { op ->
+                (only == null || (only == Tool.DOOR) == (op.type == OType.DOOR)) &&
+                    (opCenter(op)?.let { hypot(x - it.first, y - it.second) < max(op.w / 2, if (only == null) 0f else 0.3f) } ?: false)
+            }?.let { return Sel.O(it.id) }
+        }
+        if (only == null || only == Tool.COLUMN) {
+            columns.firstOrNull { it.lv == level && abs(x - it.x) <= it.size / 2 + 0.1f && abs(y - it.y) <= it.depth / 2 + 0.1f }?.let { return Sel.C(it.id) }
+        }
+        if (only != null && only != Tool.DECO && only != Tool.STAIR && only != Tool.ENTRY) {
+            if (only == Tool.WALL) return nearestWall(x, y, wallR)?.let { Sel.W(it.first.id) }
+            if (only == Tool.SLAB || only == Tool.SURFACE) {
+                return slabs.lastOrNull { it.lv == level && (only == Tool.SURFACE) == (it.name != "Dalle") && inside(it.pts, x, y) }?.let { Sel.S(it.id) }
+            }
+            if (only == Tool.COLUMN || only == Tool.DOOR || only == Tool.WINDOW) return null
+        }
         decos.lastOrNull { d ->
+            if (only != null && only != Tool.DECO) return@lastOrNull false
             if (d.lv != level) return@lastOrNull false
             val r = -Math.toRadians(d.rot.toDouble())
             val dx = x - d.x; val dy = y - d.y
@@ -1385,6 +1430,7 @@ class Project {
         }?.let { return Sel.D(it.id) }
         stairs.lastOrNull { st ->
             if (st.lv != level) return@lastOrNull false
+            if (only != null && (only != Tool.STAIR && only != Tool.ENTRY || (only == Tool.ENTRY) != st.kind.entry)) return@lastOrNull false
             val g = stairGeo(st)
             val r = -Math.toRadians(st.rot.toDouble())
             val dx = x - st.x; val dy = y - st.y
@@ -1392,6 +1438,7 @@ class Project {
             val v = dx * sin(r).toFloat() + dy * cos(r).toFloat()
             abs(u) <= g.hu + 0.05f && abs(v) <= g.hv + 0.05f
         }?.let { return Sel.T(it.id) }
+        if (only != null) return null
         nearestWall(x, y, wallR)?.let { return Sel.W(it.first.id) }
         slabs.lastOrNull { it.lv == level && inside(it.pts, x, y) }?.let { return Sel.S(it.id) }
         return null
@@ -1414,16 +1461,98 @@ class Project {
 
     private var mvFixed: Pair<Float, Float>? = null
 
+    /** Si vrai : en déplaçant un mur entier (ou un groupe), les murs reliés par un bout le suivent (ils s'étirent). Sinon ils restent en place. */
+    var followLinked by mutableStateOf(false)
+
+    // déplacement de plusieurs éléments choisis à la fois (ou d'un mur entier avec les murs reliés)
+    private var mvGroup = false
+    private var gWalls: List<Wall> = emptyList()
+    private var gCols: List<Poteau> = emptyList()
+    private var gSlabs: List<Slab> = emptyList()
+    private var gDecos: List<Deco> = emptyList()
+    private var gStairs: List<Stair> = emptyList()
+    private var gOps: List<Opening> = emptyList()
+    private var gLinked: List<Pair<Wall, Boolean>> = emptyList()
+
+    private fun beginGroup(x: Float, y: Float) {
+        snapshot()
+        mvStart = x to y; mvFixed = null
+        mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvStair = null; mvLinked = emptyList(); mvMode = 0
+        val cur = multi
+        gWalls = cur.filterIsInstance<Sel.W>().mapNotNull { s -> walls.firstOrNull { it.id == s.id } }
+        val wid = gWalls.map { it.id }.toSet()
+        gCols = cur.filterIsInstance<Sel.C>().mapNotNull { s -> columns.firstOrNull { it.id == s.id } }
+        gSlabs = cur.filterIsInstance<Sel.S>().mapNotNull { s -> slabs.firstOrNull { it.id == s.id } }
+        gDecos = cur.filterIsInstance<Sel.D>().mapNotNull { s -> decos.firstOrNull { it.id == s.id } }
+        gStairs = cur.filterIsInstance<Sel.T>().mapNotNull { s -> stairs.firstOrNull { it.id == s.id } }
+        // une porte ou une fenêtre dont le mur est aussi choisi suit son mur ; sinon elle glisse le long de son mur
+        gOps = cur.filterIsInstance<Sel.O>().mapNotNull { s -> openings.firstOrNull { it.id == s.id } }.filter { it.wallId !in wid }
+        val linked = ArrayList<Pair<Wall, Boolean>>()
+        if (followLinked) {
+            for (w in gWalls) for (o in walls) {
+                if (o.id in wid || o.lv != w.lv) continue
+                for ((px, py) in listOf(w.ax to w.ay, w.bx to w.by)) {
+                    if (hypot(o.ax - px, o.ay - py) < 0.01f) linked.add(o to true)
+                    if (hypot(o.bx - px, o.by - py) < 0.01f) linked.add(o to false)
+                }
+            }
+        }
+        gLinked = linked.distinctBy { it.first.id to it.second }
+        mvGroup = true
+    }
+
+    private fun applyGroup(dx: Float, dy: Float) {
+        for (w in gWalls) updateWall(w.copy(ax = w.ax + dx, ay = w.ay + dy, bx = w.bx + dx, by = w.by + dy))
+        for (c in gCols) updateColumn(c.copy(x = c.x + dx, y = c.y + dy))
+        for (d in gDecos) updateDeco(d.copy(x = d.x + dx, y = d.y + dy))
+        for (st in gStairs) updateStair(st.copy(x = st.x + dx, y = st.y + dy))
+        for (sl in gSlabs) updateSlab(sl.copy(pts = sl.pts.map { (it.first + dx) to (it.second + dy) }))
+        for (o in gOps) {
+            val wl = walls.firstOrNull { it.id == o.wallId } ?: continue
+            val ex = wl.bx - wl.ax; val ey = wl.by - wl.ay
+            val l2 = (ex * ex + ey * ey).coerceAtLeast(1e-6f)
+            val half = o.w / 2 / wl.len.coerceAtLeast(1e-4f)
+            updateOpening(o.copy(t = (o.t + (dx * ex + dy * ey) / l2).coerceIn(half, (1 - half).coerceAtLeast(half))))
+        }
+        for ((o, isA) in gLinked) {
+            val cur = walls.firstOrNull { it.id == o.id } ?: continue
+            updateWall(if (isA) cur.copy(ax = o.ax + dx, ay = o.ay + dy) else cur.copy(bx = o.bx + dx, by = o.by + dy))
+        }
+    }
+
+    /** Déplace exactement la sélection de (dx, dy) mètres (flèches du panneau). */
+    fun nudge(dx: Float, dy: Float) {
+        if (multi.isEmpty()) return
+        beginGroup(0f, 0f)
+        applyGroup(dx, dy)
+        moveFinish()
+    }
+
     /** grab : rayon (m) dans lequel on saisit une extrémité de mur au doigt. Une extrémité du mur déjà choisi est saisie en priorité. */
     fun moveBegin(x: Float, y: Float, grab: Float = 0.3f): Boolean {
         var s: Sel? = null
         val cur = sel
+        // plusieurs éléments choisis : en touchant l'un d'eux, tous se déplacent ensemble. À côté, rien ne bouge.
+        if (multi.size >= 2) {
+            val hit = pick(x, y, max(0.35f, grab))
+            val inGroup = hit != null && (hit in multi ||
+                (hit is Sel.O && (openings.firstOrNull { it.id == hit.id }?.let { o -> Sel.W(o.wallId) in multi } ?: false)))
+            if (inGroup) { beginGroup(x, y); return true }
+            return false          // à côté du groupe : rien ne bouge (pour changer de sélection, touchez avec l'outil Choisir)
+        }
         if (cur is Sel.W) {
             val cw = walls.firstOrNull { it.id == cur.id && it.lv == level }
             if (cw != null && (hypot(x - cw.ax, y - cw.ay) < grab || hypot(x - cw.bx, y - cw.by) < grab)) s = cur
         }
         if (s == null) s = pick(x, y, max(0.35f, grab)) ?: return false
-        snapshot(); sel = s; mvStart = x to y; mvFixed = null
+        // un mur pris par le milieu, avec « murs reliés suivent » : il se déplace comme un groupe d'un seul mur
+        if (s is Sel.W && followLinked) {
+            val fw = walls.firstOrNull { it.id == s.id }
+            if (fw != null && hypot(x - fw.ax, y - fw.ay) >= grab && hypot(x - fw.bx, y - fw.by) >= grab) {
+                multi = listOf(s); beginGroup(x, y); return true
+            }
+        }
+        snapshot(); sel = s; mvStart = x to y; mvFixed = null; mvGroup = false
         mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvStair = null; mvLinked = emptyList(); mvMode = 0
         when (s) {
             is Sel.W -> {
@@ -1466,6 +1595,7 @@ class Project {
     fun moveTo(x: Float, y: Float) {
         var dx = ((x - mvStart.first) * 10).roundToInt() / 10f
         var dy = ((y - mvStart.second) * 10).roundToInt() / 10f
+        if (mvGroup) { applyGroup(dx, dy); return }
         mvWall?.let { w ->
             if (mvMode != 0) {
                 // on tire une extrémité : aimantée aux autres coins et dans le prolongement du mur (pour allonger ou raccourcir droit)
@@ -1514,8 +1644,10 @@ class Project {
     /** Fin d'un déplacement : un mur posé contre un autre s'y joint (T, croisement). */
     fun moveFinish() {
         val ids = HashSet<Long>()
+        if (mvGroup) { for (w in gWalls) ids.add(w.id); for ((o, _) in gLinked) ids.add(o.id) }
         mvWall?.let { ids.add(it.id) }
         for ((o, _) in mvLinked) ids.add(o.id)
+        mvGroup = false
         if (ids.isNotEmpty()) healJunctions(ids, 0.05f)
     }
 

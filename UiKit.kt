@@ -48,21 +48,21 @@ fun ToolBtn(
     val fore = if (selected || fill != null) Color.White else Color(0xFF263238)
     Column(
         modifier.clip(RoundedCornerShape(12.dp)).background(back).clickable { onClick() }
-            .padding(horizontal = 3.dp, vertical = 5.dp),
+            .padding(horizontal = 3.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        IconGlyph(ico, 25.dp, fore)
+        IconGlyph(ico, 23.dp, fore)
         Text(label, fontSize = 10.sp, color = fore, maxLines = 1, fontWeight = FontWeight.Medium)
     }
 }
 
 /** Petit bouton rond avec une icône seule (zoom, recentrer…). */
 @Composable
-fun RoundIcon(ico: Ico, onClick: () -> Unit) {
+fun RoundIcon(ico: Ico, size: Dp = 42.dp, onClick: () -> Unit) {
     Box(
-        Modifier.size(42.dp).clip(CircleShape).background(Color(0xE60D2A6B)).clickable { onClick() },
+        Modifier.size(size).clip(CircleShape).background(Color(0xE60D2A6B)).clickable { onClick() },
         contentAlignment = Alignment.Center
-    ) { IconGlyph(ico, 24.dp, Color.White) }
+    ) { IconGlyph(ico, size * 0.57f, Color.White) }
 }
 
 /** Outil de dessin : icône et nom court. */

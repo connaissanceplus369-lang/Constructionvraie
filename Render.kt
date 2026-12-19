@@ -257,14 +257,64 @@ object Render {
             val dp = paint(0xFF78909C.toInt(), Paint.Style.STROKE, 2f * u).apply { pathEffect = DashPathEffect(floatArrayOf(14f * u, 9f * u), 0f) }
             c.drawRect(sx(b[0] - o), sy(b[1] - o), sx(b[2] + o), sy(b[3] + o), dp)
         }
-        val tp = paint(0xFF455A64.toInt()).apply { textSize = 22f * u; textAlign = Paint.Align.CENTER }
-        fun label(wl: Wall) {
-            val l = wl.len.coerceAtLeast(1e-4f)
-            val mx = (wl.ax + wl.bx) / 2 - (wl.by - wl.ay) / l * (0.25f + wl.t)
-            val my = (wl.ay + wl.by) / 2 + (wl.bx - wl.ax) / l * (0.25f + wl.t)
-            c.drawText("%.2f m".format(wl.len), sx(mx), sy(my) + 8f * u, tp)
+        val lt = max(24f * u, 20f)
+        val tp = paint(0xFF455A64.toInt()).apply { textSize = lt; textAlign = Paint.Align.CENTER }
+        val placed = ArrayList<RectF>()
+        // zones à ne pas recouvrir : le débattement de chaque porte (du côté où elle s'ouvre)
+        val avoid = ArrayList<RectF>()
+        for (o in p.openings) {
+            if (o.type != OType.DOOR) continue
+            val ow = p.walls.firstOrNull { it.id == o.wallId } ?: continue
+            if (ow.lv != lvl) continue
+            val ol = ow.len.coerceAtLeast(1e-4f)
+            val dx = (ow.bx - ow.ax) / ol; val dy = (ow.by - ow.ay) / ol
+            val ocx = ow.ax + (ow.bx - ow.ax) * o.t; val ocy = ow.ay + (ow.by - ow.ay) * o.t
+            val sd = if (o.flipSide) -1f else 1f
+            val hw = o.w / 2 + 0.05f; val sw = o.w + 0.05f
+            val xs = ArrayList<Float>(); val ys = ArrayList<Float>()
+            for (a1 in floatArrayOf(-hw, hw)) for (a2 in floatArrayOf(-ow.t / 2, sd * sw)) {
+                xs.add(sx(ocx + dx * a1 - dy * a2)); ys.add(sy(ocy + dy * a1 + dx * a2))
+            }
+            avoid.add(RectF(xs.min(), ys.min(), xs.max(), ys.max()))
         }
-        p.walls.forEach { if (it.lv == lvl) label(it) }
+        fun label(wl: Wall, force: Boolean = true) {
+            val l = wl.len.coerceAtLeast(1e-4f)
+            val ux = (wl.bx - wl.ax) / l; val uy = (wl.by - wl.ay) / l
+            val nx = -uy; val ny = ux
+            val txt = "%.2f m".format(wl.len)
+            val tw = tp.measureText(txt)
+            if (!force && wl.len * s < tw * 0.95f) return                  // mur trop court à l'écran pour porter sa cote : elle réapparaît en zoomant
+            // la cote se place le long du mur, juste à côté de lui (elle ne le recouvre pas) ; si une porte ou une autre cote est
+            // déjà là, elle glisse le long du mur puis, au besoin, passe de l'autre côté
+            val gap = wl.t / 2f * s + 5f * max(u, 1f)
+            val mx = sx((wl.ax + wl.bx) / 2); val my = sy((wl.ay + wl.by) / 2)
+            val room = wl.len * s / 2f - tw / 2f - 0.3f * s                    // course disponible de chaque côté du milieu (hors des coins)
+            var best: RectF? = null; var bx = 0f; var by = 0f
+            search@ for (side in floatArrayOf(1f, -1f)) for (sh in floatArrayOf(0f, -0.15f, 0.15f, -0.25f, 0.25f, -0.35f, 0.35f)) {
+                val along = sh * wl.len * s
+                if (abs(along) > room.coerceAtLeast(0f)) continue
+                val cx = mx + ux * along + side * nx * (gap + tw / 2f + 2f)
+                val cy = my + uy * along + side * ny * (gap + lt * 0.55f)
+                val rc = RectF(cx - tw / 2 - 4f, cy - lt * 0.65f, cx + tw / 2 + 4f, cy + lt * 0.65f)
+                if (avoid.any { overlaps(it, rc) } || placed.any { overlaps(it, rc) }) continue
+                best = rc; bx = cx; by = cy; break@search
+            }
+            if (best == null) {
+                if (!force) return
+                bx = mx + nx * (gap + tw / 2f + 2f); by = my + ny * (gap + lt * 0.55f)
+                best = RectF(bx - tw / 2 - 4f, by - lt * 0.65f, bx + tw / 2 + 4f, by + lt * 0.65f)
+            }
+            placed.add(best)
+            c.drawText(txt, bx, by + lt * 0.36f, tp)
+        }
+        // cotes : une seule par paire de côtés opposés égaux (haut / bas, gauche / droite), jamais l'une sur l'autre
+        run {
+            val cand = p.walls.filter { it.lv == lvl && it.len >= 0.05f }
+            val selW = sels.filterIsInstance<Sel.W>().map { it.id }.toSet()
+            val skip = oppositeDupes(cand, selW)
+            for (wl in cand.filter { it.id in selW }) label(wl, true)
+            for (wl in cand.filter { it.id !in selW && it.id !in skip }.sortedByDescending { it.len }) label(wl, false)
+        }
         for (d in draft) { c.drawPath(quad(corners(p, d)), paint(draftColor)); label(d) }
         // poignées aux deux bouts du mur choisi : on les attrape au doigt pour allonger ou raccourcir de chaque côté
         if (sels.size == 1) {
@@ -303,6 +353,168 @@ object Render {
                     c.drawText(ml.label, mx, my + 7.5f * u, mt)
                 }
             }
+        }
+    }
+
+
+    /**
+     * Murs dont la cote est inutile : de deux côtés opposés parallèles de même longueur (haut / bas, gauche / droite d'une même pièce),
+     * on garde un seul chiffre (celui du haut ou de gauche). Les murs de keep gardent toujours leur cote.
+     */
+    private fun oppositeDupes(cand: List<Wall>, keep: Set<Long>): Set<Long> {
+        class Pair2(val keeper: Wall, val dropped: Wall, val pos: Float, val horiz: Boolean)
+        val pairs = ArrayList<Pair2>()
+        for (i in cand.indices) for (j in i + 1 until cand.size) {
+            val a = cand[i]; val b = cand[j]
+            if (a.id in keep || b.id in keep) continue
+            if (abs(a.len - b.len) > 0.015f) continue
+            val ux = (a.bx - a.ax) / a.len; val uy = (a.by - a.ay) / a.len
+            val vx = (b.bx - b.ax) / b.len; val vy = (b.by - b.ay) / b.len
+            if (abs(ux * vy - uy * vx) > 0.02f) continue                // pas parallèles
+            val mdx = (b.ax + b.bx) / 2 - (a.ax + a.bx) / 2; val mdy = (b.ay + b.by) / 2 - (a.ay + a.by) / 2
+            val perp = abs(-mdx * uy + mdy * ux); val along = abs(mdx * ux + mdy * uy)
+            if (perp < 0.3f || perp > 12f || along > a.len * 0.5f) continue   // bout à bout, trop loin ou pas en face
+            val sideB = -mdx * uy + mdy * ux
+            val between = cand.any { m ->
+                if (m.id == a.id || m.id == b.id) return@any false
+                val wx = (m.bx - m.ax) / m.len; val wy = (m.by - m.ay) / m.len
+                if (abs(ux * wy - uy * wx) > 0.02f) return@any false
+                val qx = (m.ax + m.bx) / 2 - (a.ax + a.bx) / 2; val qy = (m.ay + m.by) / 2 - (a.ay + a.by) / 2
+                val side = -qx * uy + qy * ux
+                val al = abs(qx * ux + qy * uy)
+                side * sideB > 0f && abs(side) < abs(sideB) - 0.05f && abs(side) > 0.05f && al < a.len * 0.6f
+            }
+            if (between) continue                                        // un autre mur sépare les deux : pas les côtés d'une même pièce
+            val horiz = abs(ux) >= abs(uy)
+            val ca = if (horiz) (a.ay + a.by) / 2 else (a.ax + a.bx) / 2
+            val cb = if (horiz) (b.ay + b.by) / 2 else (b.ax + b.bx) / 2
+            // on garde la cote du côté haut (ou gauche), on retire celle du côté bas (ou droite)
+            if (ca <= cb) pairs.add(Pair2(a, b, ca, horiz)) else pairs.add(Pair2(b, a, cb, horiz))
+        }
+        // du haut vers le bas : un mur déjà retiré ne retire pas son vis-à-vis (chaque pièce garde au moins une cote)
+        val skip = HashSet<Long>()
+        for (pr in pairs.sortedBy { it.pos }) {
+            if (pr.keeper.id in skip) continue
+            skip.add(pr.dropped.id)
+        }
+        return skip
+    }
+
+    private fun overlaps(a: RectF, b: RectF) = a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+
+    /**
+     * Mesures de la vue 3D. mode 1 : longueur, largeur et hauteur du bâtiment (3 cotes seulement).
+     * mode 2 : en plus la longueur de chaque mur extérieur visible, sans doublon et sans chevauchement.
+     */
+    private fun drawDims3d(c: Canvas, p: Project, vis: List<Wall>, mode: Int, w: Float, h: Float, zBot: Float, zTop: Float, tr: (FloatArray) -> FloatArray) {
+        val u = min(w, h) / 900f
+        val fs = max(22f * u, 19f)
+        var x0 = Float.MAX_VALUE; var x1 = -Float.MAX_VALUE; var y0 = Float.MAX_VALUE; var y1 = -Float.MAX_VALUE
+        for (wl in vis) {
+            val q = corners(p, wl)
+            for (k in 0 until 4) { x0 = min(x0, q[2 * k]); x1 = max(x1, q[2 * k]); y0 = min(y0, q[2 * k + 1]); y1 = max(y1, q[2 * k + 1]) }
+        }
+        if (x1 - x0 < 0.2f || y1 - y0 < 0.2f) return
+        val ink = 0xFF263A5A.toInt()
+        val lineP = paint(ink, Paint.Style.STROKE, max(1.8f * u, 2f)).apply { strokeCap = Paint.Cap.ROUND }
+        val extP = paint(0x99263A5A.toInt(), Paint.Style.STROKE, max(1f * u, 1.2f))
+        val txt = paint(ink).apply { textSize = fs; textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+        val pill = paint(0xF4FFFFFF.toInt())
+        val edge = paint(0xFF9FB1C5.toInt(), Paint.Style.STROKE, max(1.2f * u, 1.2f))
+        val placed = ArrayList<RectF>()
+        fun P(x: Float, y: Float, z: Float): FloatArray = tr(W(x, y, z))
+        fun pillAt(text: String, cx: Float, cy: Float, scale: Float, force: Boolean): Boolean {
+            val tp = paint(ink).apply { textSize = fs * scale; textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+            val tw = tp.measureText(text)
+            var rc = RectF(cx - tw / 2 - 8f * u, cy - fs * scale * 0.85f, cx + tw / 2 + 8f * u, cy + fs * scale * 0.4f)
+            // une cote n'est jamais coupée par le bord de l'écran : on la rentre dans la vue (ou on l'omet si elle est facultative)
+            val mg = 6f * max(u, 1f)
+            val outside = rc.left < mg || rc.top < mg || rc.right > w - mg || rc.bottom > h - mg
+            if (outside) {
+                if (!force) return false
+                val dx = if (rc.left < mg) mg - rc.left else if (rc.right > w - mg) (w - mg) - rc.right else 0f
+                val dy = if (rc.top < mg) mg - rc.top else if (rc.bottom > h - mg) (h - mg) - rc.bottom else 0f
+                rc = RectF(rc.left + dx, rc.top + dy, rc.right + dx, rc.bottom + dy)
+            }
+            if (!force && placed.any { overlaps(it, rc) }) return false
+            placed.add(rc)
+            c.drawRoundRect(rc, 8f * u, 8f * u, pill); c.drawRoundRect(rc, 8f * u, 8f * u, edge)
+            c.drawText(text, (rc.left + rc.right) / 2, rc.top + fs * scale * 1.15f, tp)
+            return true
+        }
+        fun slash(sx: Float, sy: Float, dx: Float, dy: Float) {
+            val l = hypot(dx, dy).coerceAtLeast(1e-3f); val ux = dx / l; val uy = dy / l
+            val k = 7f * max(u, 0.8f)
+            c.drawLine(sx - (ux - uy) * k, sy - (uy + ux) * k, sx + (ux - uy) * k, sy + (uy + ux) * k, lineP)
+        }
+        // une cote entre deux points du sol, décalée vers l'extérieur
+        fun dim(ax: Float, ay: Float, bx: Float, by: Float, ox: Float, oy: Float, z: Float, text: String) {
+            val a0 = P(ax, ay, z); val b0 = P(bx, by, z)
+            val a1 = P(ax + ox, ay + oy, z); val b1 = P(bx + ox, by + oy, z)
+            c.drawLine(a0[0], a0[1], a1[0], a1[1], extP); c.drawLine(b0[0], b0[1], b1[0], b1[1], extP)
+            c.drawLine(a1[0], a1[1], b1[0], b1[1], lineP)
+            slash(a1[0], a1[1], b1[0] - a1[0], b1[1] - a1[1]); slash(b1[0], b1[1], b1[0] - a1[0], b1[1] - a1[1])
+            pillAt(text, (a1[0] + b1[0]) / 2, (a1[1] + b1[1]) / 2, 1f, true)
+        }
+        val ext = max(x1 - x0, y1 - y0)
+        val off = (0.07f * ext).coerceIn(0.6f, 1.6f) + (if (mode >= 2) 1.0f else 0f)
+        val xm = (x0 + x1) / 2; val ym = (y0 + y1) / 2
+        // côté le plus proche de la caméra pour chaque cote (plus petite profondeur)
+        val yEdge = if (P(xm, y0 - off, zBot)[2] <= P(xm, y1 + off, zBot)[2]) y0 else y1
+        val xEdge = if (P(x0 - off, ym, zBot)[2] <= P(x1 + off, ym, zBot)[2]) x0 else x1
+        val yo = if (yEdge == y0) -off else off
+        val xo = if (xEdge == x0) -off else off
+        dim(x0, yEdge, x1, yEdge, 0f, yo, zBot, "%.2f m".format(x1 - x0))
+        dim(xEdge, y0, xEdge, y1, xo, 0f, zBot, "%.2f m".format(y1 - y0))
+        // hauteur : sur l'angle le plus à gauche de l'écran
+        var bestX = x0; var bestY = y0; var bestS = Float.MAX_VALUE
+        val corners4 = ArrayList<Triple<Float, Float, Float>>()
+        for (cx in listOf(x0, x1)) for (cy in listOf(y0, y1)) corners4.add(Triple(cx, cy, P(cx, cy, zBot)[0]))
+        corners4.sortBy { it.third }
+        // le coin le plus à gauche de l'écran ; s'il sort de la vue, le plus à droite
+        val pickC = if (corners4.first().third > fs * 3f) corners4.first() else corners4.last()
+        bestX = pickC.first; bestY = pickC.second; bestS = pickC.third
+        val hx = bestX + (if (bestX == x0) -off else off) * 0.8f; val hy = bestY + (if (bestY == y0) -off else off) * 0.8f
+        val g0 = P(hx, hy, zBot); val g1 = P(hx, hy, zTop)
+        c.drawLine(g0[0], g0[1], g1[0], g1[1], lineP)
+        slash(g0[0], g0[1], 1f, 0f); slash(g1[0], g1[1], 1f, 0f)
+        val levels = vis.map { it.lv }.distinct().sorted()
+        if (mode >= 2 && levels.size > 1) {
+            for (lv in levels) {
+                val top = lv * p.floorH + (vis.filter { it.lv == lv }.maxOf { it.h })
+                val bot = lv * p.floorH
+                val m = P(hx, hy, (top + bot) / 2)
+                pillAt("%.2f m".format(top - bot), m[0] - fs * 2.2f, m[1], 0.8f, true)
+                val t = P(hx, hy, top); slash(t[0], t[1], 1f, 0f)
+            }
+        }
+        val gm = P(hx, hy, (zBot + zTop) / 2)
+        pillAt("%.2f m".format(zTop - zBot), gm[0], gm[1], 1f, true)
+        if (mode < 2) return
+        // détail : longueur de chaque mur extérieur tourné vers la caméra, au pied du mur, une seule fois par côtés opposés égaux
+        val base = if (vis.any { it.lv == 0 }) 0 else levels.first()
+        val ground = vis.filter { it.lv == base && it.len >= 0.5f }
+        val outSide = HashMap<Long, Int>()
+        for (wl in ground) outSide[wl.id] = p.outsideSide(wl)
+        val base0 = base * p.floorH + 0.02f
+        fun normalOf(wl: Wall): FloatArray {
+            val l = wl.len; val os = (outSide[wl.id] ?: 0).toFloat()
+            return floatArrayOf(-(wl.by - wl.ay) / l * os, (wl.bx - wl.ax) / l * os)
+        }
+        // seuls les murs extérieurs tournés vers la caméra portent une cote (les autres seraient cachés)
+        val facing = ground.filter { wl ->
+            if ((outSide[wl.id] ?: 0) == 0) return@filter false
+            val nv = normalOf(wl)
+            val mx = (wl.ax + wl.bx) / 2; val my = (wl.ay + wl.by) / 2
+            P(mx + nv[0], my + nv[1], base0)[2] < P(mx, my, base0)[2]
+        }
+        val skip = oppositeDupes(facing, emptySet())
+        for (wl in facing.filter { it.id !in skip }.sortedByDescending { it.len }.take(16)) {
+            val nv = normalOf(wl)
+            val mx = (wl.ax + wl.bx) / 2; val my = (wl.ay + wl.by) / 2
+            val d = wl.t / 2 + 0.45f
+            val q = P(mx + nv[0] * d, my + nv[1] * d, base0)
+            pillAt("%.2f m".format(wl.len), q[0], q[1], 0.8f, false)
         }
     }
 
@@ -1149,7 +1361,7 @@ object Render {
     }
 
     /** yaw/pitch en radians. ortho=true → vue de façade orthographique. */
-    fun view3d(c: Canvas, p: Project, w: Float, h: Float, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean) {
+    fun view3d(c: Canvas, p: Project, w: Float, h: Float, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, dims: Int = 0) {
         c.drawRect(0f, 0f, w, h, Paint().apply { shader = LinearGradient(0f, 0f, 0f, h, 0xFF8DB9E4.toInt(), 0xFFEAF1F7.toInt(), Shader.TileMode.CLAMP) })
         val b = p.bounds()
         val cx = (b[0] + b[2]) / 2; val cy = -(b[1] + b[3]) / 2
@@ -1162,7 +1374,7 @@ object Render {
         val cz = zBot + maxH / 2
         val cY = cos(yaw); val sY = sin(yaw); val cP = cos(pitch); val sP = sin(pitch)
         val dist = ext * 3f
-        val s0 = if (ortho) min(w / (ext * 1.3f), h / (maxH * 2.5f)) * zoom else min(w, h) / (ext * 1.6f) * zoom
+        val s0 = (if (ortho) min(w / (ext * 1.3f), h / (maxH * 2.5f)) * zoom else min(w, h) / (ext * 1.6f) * zoom) * (if (dims >= 2) 0.84f else if (dims == 1) 0.9f else 1f)
         val f = s0 * dist
         fun tr(v: FloatArray): FloatArray {
             val x = v[0] - cx; val y = v[1] - cy; val z = v[2] - cz
@@ -1293,5 +1505,6 @@ object Render {
             if (!fc.noEdge) c.drawPath(path, edge)
             if (cp != null) c.restore()
         }
+        if (dims > 0 && vis.isNotEmpty()) drawDims3d(c, p, vis, dims, w, h, zBot, zTop) { v -> tr(v) }
     }
 }
