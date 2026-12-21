@@ -13,7 +13,12 @@ enum class OShape(val label: String) { RECT("Rectangulaire"), ARCH("Cintrée (vo
 enum class Tool(val label: String) {
     SELECT("Sélection"), MOVE("Déplacer"), PAN("Vue"), WALL("Mur"), SLAB("Dalle"), SURFACE("Gazon/Tapis"),
     COLUMN("Poteau"), DOOR("Porte"), WINDOW("Fenêtre"), STAIR("Escalier"), ENTRY("Marches"), DECO("Déco"), ERASE("Gomme"),
-    DUPLICATE("Dupliquer"), MEASURE("Mètre"), TEXT("Texte")
+    DUPLICATE("Dupliquer"), MEASURE("Mètre"), TEXT("Texte"), PEG("Piquet"), TRANSFORM("Transformer")
+}
+
+/** Façons d'aligner plusieurs éléments les uns sur les autres. */
+enum class AlignMode(val label: String) {
+    LEFT("À gauche"), CENTER_X("Centrés"), RIGHT("À droite"), TOP("En haut"), CENTER_Y("Au milieu"), BOTTOM("En bas")
 }
 enum class Forme(val label: String) {
     LINE("Ligne libre"), RECT("Rectangle"), SQUARE("Carré"), TRIANGLE("Triangle"), RHOMBUS("Losange"),
@@ -123,6 +128,47 @@ data class Texte(
 /** Fenêtre « Écrire un texte » : id = 0 pour un nouveau texte à poser en (x, y), sinon modification du texte id. */
 class TextDlg(val id: Long, val x: Float, val y: Float, val initial: String)
 
+/**
+ * Piquet de chantier (piquetage) : repère lettré (A, B, C…) planté à l'extrémité d'un mur pour aligner le bâtiment sur le terrain.
+ * x, y : position du piquet (m) ; nx, ny : l'extrémité de mur à laquelle il est accroché (free = posé librement, il ne suit plus rien).
+ */
+data class Piquet(val id: Long, val name: String, val x: Float, val y: Float, val lv: Int = 0, val nx: Float = x, val ny: Float = y, val free: Boolean = false)
+
+/** Fenêtre « Nom du piquet » ouverte (id du piquet à renommer). */
+class PegDlg(val id: Long, val initial: String)
+
+/** Distance entre deux piquets (cordeau tendu entre eux). */
+class PegSeg(val a: Piquet, val b: Piquet, val len: Float)
+
+/**
+ * Axe de construction : droite qui passe au centre des murs, de (x1, y1) à (x2, y2), repérée par une bulle lettrée A, B, C… (ou 1, 2, 3…)
+ * à chacune de ses deux extrémités (A–A). Un axe vaut pour tous les niveaux du bâtiment.
+ */
+data class Axe(val id: Long, val name: String, val x1: Float, val y1: Float, val x2: Float, val y2: Float)
+
+/** Fenêtre « Nom de l'axe » ouverte (id de l'axe à renommer). */
+class AxeDlg(val id: Long, val initial: String)
+
+/** Fenêtre « Intervalle » ouverte pour modifier la distance entre deux axes voisins. */
+class GapDlg(val aId: Long, val bId: Long)
+
+/**
+ * Intervalle entre deux axes voisins et parallèles. d = distance entre axes (axe à axe) ; ta, tb = épaisseur des murs portés par chaque axe ;
+ * (lx, ly) = où se pose la cote sur le plan ; (ax, ay) et (bx, by) = les deux bouts de la ligne de cote.
+ */
+class AxeGap(val a: Axe, val b: Axe, val d: Float, val ta: Float, val tb: Float, val lx: Float, val ly: Float, val ax: Float, val ay: Float, val bx: Float, val by: Float) {
+    /** Entre les faces intérieures des deux murs (axe à axe moins la moitié de chaque épaisseur). */
+    val inner: Float get() = d - ta / 2 - tb / 2
+    /** Hors tout : de la face extérieure d'un mur à la face extérieure de l'autre (axe à axe plus la moitié de chaque épaisseur). */
+    val outer: Float get() = d + ta / 2 + tb / 2
+}
+
+/** Bulle lettrée d'un axe, posée au-delà d'une de ses extrémités (position en mètres). */
+class AxeBubble(val axe: Axe, val x: Float, val y: Float)
+
+/** Dessin des axes : les bulles et les intervalles, placés selon l'échelle de l'écran. */
+class AxeLayout(val bubbles: List<AxeBubble>, val gaps: List<AxeGap>)
+
 val TEXT_COLORS = listOf(0xFF1B2A41, 0xFF000000, 0xFF0D2A6B, 0xFF1E88E5, 0xFF2E7D32, 0xFFF9A825, 0xFFE65100, 0xFFC62828, 0xFF6A1B9A, 0xFF6D4C41, 0xFF78909C, 0xFFFFFFFF).map { it.toInt() }
 val TEXT_PRESETS = listOf(
     "Salon", "Chambre", "Cuisine", "Douche", "WC", "Salle de bain", "Couloir", "Entrée", "Salle à manger", "Bureau", "Garage",
@@ -174,6 +220,8 @@ sealed class Sel {
     data class D(val id: Long) : Sel()
     data class T(val id: Long) : Sel()
     data class L(val id: Long) : Sel()
+    data class P(val id: Long) : Sel()
+    data class X(val id: Long) : Sel()
 }
 
 val FACADES = listOf("Sud" to 0f, "Ouest" to (PI / 2).toFloat(), "Nord" to PI.toFloat(), "Est" to (3 * PI / 2).toFloat())
@@ -230,7 +278,7 @@ class MLine(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val labe
 /** Zone centrale d'un nœud où se rejoignent plusieurs murs (3 ou plus) : à remplir pour que la jonction soit pleine. */
 class NodeCap(val lv: Int, val pts: List<Pair<Float, Float>>, val top: Float, val wall: Wall)
 
-private class Snap(val walls: List<Wall>, val openings: List<Opening>, val columns: List<Poteau>, val slabs: List<Slab>, val decos: List<Deco>, val stairs: List<Stair>, val texts: List<Texte> = emptyList())
+private class Snap(val walls: List<Wall>, val openings: List<Opening>, val columns: List<Poteau>, val slabs: List<Slab>, val decos: List<Deco>, val stairs: List<Stair>, val texts: List<Texte> = emptyList(), val pegs: List<Piquet> = emptyList(), val axes: List<Axe> = emptyList())
 
 class Project {
     val walls = mutableStateListOf<Wall>()
@@ -240,6 +288,29 @@ class Project {
     val decos = mutableStateListOf<Deco>()
     val stairs = mutableStateListOf<Stair>()
     val texts = mutableStateListOf<Texte>()
+    /** Piquets de chantier posés sur le plan (piquetage). */
+    val pegs = mutableStateListOf<Piquet>()
+    /** Cordeau (trait avec la distance) entre les piquets qui se suivent ; diagonales entre piquets opposés (contrôle d'équerre). */
+    var pegLines by mutableStateOf(true)
+    var pegDiag by mutableStateOf(true)
+    /** Piquets sur l'axe du mur (false) ou sur l'angle extérieur du bâtiment (true). */
+    var pegOuter by mutableStateOf(false)
+    /** Fenêtre « Nom du piquet » ouverte (null = fermée). */
+    var pegDialog by mutableStateOf<PegDlg?>(null)
+    /** Axes de construction (lignes d'axe A–A) et réglages de leur affichage. */
+    val axes = mutableStateListOf<Axe>()
+    /** Noms des axes : 0 = lettres (A, B, C…), 1 = chiffres (1, 2, 3…), 2 = lettres pour les axes verticaux et chiffres pour les horizontaux (comme ArchiCAD). */
+    var axeNames by mutableStateOf(0)
+    /** Affiche les cotes d'intervalle entre axes sur le plan. */
+    var axeDims by mutableStateOf(true)
+    /** En modifiant un intervalle : tout ce qui est au-delà de l'axe suit (le bâtiment s'étire). Sinon seuls les murs posés sur l'axe bougent. */
+    var axeFollow by mutableStateOf(true)
+    var axeDialog by mutableStateOf<AxeDlg?>(null)
+    var gapDialog by mutableStateOf<GapDlg?>(null)
+    /** Outil Piquet : 0 = piquets, 1 = axes. */
+    var pegMode by mutableStateOf(0)
+    /** Premier point d'un axe libre, en attente du point d'arrivée. */
+    var axePending by mutableStateOf<Pair<Float, Float>?>(null)
     /** Réglages des prochains textes posés (police, taille, couleur, style, affichage 2D/3D). */
     var tplText by mutableStateOf(Texte(0, "", 0f, 0f, flat = true, h3 = 0.2f))
     /** Fenêtre « Écrire un texte » ouverte (null = fermée). */
@@ -284,7 +355,8 @@ class Project {
     fun selectAll() {
         multi = walls.filter { it.lv == level }.map { Sel.W(it.id) } + columns.filter { it.lv == level }.map { Sel.C(it.id) } +
             slabs.filter { it.lv == level }.map { Sel.S(it.id) } + decos.filter { it.lv == level }.map { Sel.D(it.id) } +
-            stairs.filter { it.lv == level }.map { Sel.T(it.id) } + texts.filter { it.lv == level }.map { Sel.L(it.id) }
+            stairs.filter { it.lv == level }.map { Sel.T(it.id) } + texts.filter { it.lv == level }.map { Sel.L(it.id) } +
+            pegs.filter { it.lv == level }.map { Sel.P(it.id) }
     }
 
     /** Tous les éléments d'un même genre sur le niveau (murs, portes, fenêtres, poteaux, dalles, gazon, objets, escaliers, marches). */
@@ -303,6 +375,7 @@ class Project {
             Tool.STAIR -> stairs.filter { it.lv == lv && !it.kind.entry }.map { Sel.T(it.id) }
             Tool.ENTRY -> stairs.filter { it.lv == lv && it.kind.entry }.map { Sel.T(it.id) }
             Tool.TEXT -> texts.filter { it.lv == lv }.map { Sel.L(it.id) }
+            Tool.PEG -> if (pegMode == 1) axes.map { Sel.X(it.id) } else pegs.filter { it.lv == lv }.map { Sel.P(it.id) }
             else -> emptyList()
         }
     }
@@ -314,7 +387,7 @@ class Project {
 
     fun countKind(tool: Tool?): Int =
         if (tool == null) walls.count { it.lv == level } + columns.count { it.lv == level } + slabs.count { it.lv == level } +
-            decos.count { it.lv == level } + stairs.count { it.lv == level } + texts.count { it.lv == level }
+            decos.count { it.lv == level } + stairs.count { it.lv == level } + texts.count { it.lv == level } + pegs.count { it.lv == level }
         else kindList(tool).size
     var tplWall by mutableStateOf(Wall(0, 0f, 0f, 0f, 0f))
     var tplCol by mutableStateOf(Poteau(0, 0f, 0f))
@@ -327,7 +400,7 @@ class Project {
     private val future = ArrayDeque<Snap>()
     val canRedo: Boolean get() = future.isNotEmpty()
 
-    private fun current() = Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList(), decos.toList(), stairs.toList(), texts.toList())
+    private fun current() = Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList(), decos.toList(), stairs.toList(), texts.toList(), pegs.toList(), axes.toList())
 
     private fun snapshot() {
         history.addLast(current())
@@ -343,6 +416,8 @@ class Project {
         decos.clear(); decos.addAll(s.decos)
         stairs.clear(); stairs.addAll(s.stairs)
         texts.clear(); texts.addAll(s.texts)
+        pegs.clear(); pegs.addAll(s.pegs)
+        axes.clear(); axes.addAll(s.axes)
         sel = null
     }
 
@@ -447,6 +522,517 @@ class Project {
         return abs(u) <= b[0] / 2 + pad && abs(v) <= b[1] / 2 + pad
     }
 
+    // ---- piquetage : piquets lettrés (A, B, C…) aux extrémités des murs, distances et contrôle d'équerre
+    fun updatePeg(g: Piquet) { val i = pegs.indexOfFirst { it.id == g.id }; if (i >= 0) pegs[i] = g }
+
+    /** Piquets du niveau affiché, dans l'ordre où ils ont été posés (A, B, C…). */
+    fun pegList(lv: Int = level): List<Piquet> = pegs.filter { it.lv == lv }
+
+    /** Lettre d'un rang : A… Z, puis AA, AB… */
+    fun pegLetter(i: Int): String {
+        var n = i; var r = ""
+        do { r = ('A' + n % 26).toString() + r; n = n / 26 - 1 } while (n >= 0)
+        return r
+    }
+
+    /** Première lettre libre sur le niveau. */
+    fun nextPegName(): String {
+        val used = pegList().map { it.name.uppercase() }.toSet()
+        var i = 0
+        while (pegLetter(i) in used) i++
+        return pegLetter(i)
+    }
+
+    /** Extrémité de mur la plus proche du point (rayon tol, en mètres) sur le niveau affiché. */
+    fun wallEndNear(x: Float, y: Float, tol: Float): Pair<Float, Float>? {
+        var best: Pair<Float, Float>? = null; var bd = tol
+        for (w in walls) {
+            if (w.lv != level) continue
+            for (q in listOf(w.ax to w.ay, w.bx to w.by)) {
+                val d = hypot(x - q.first, y - q.second)
+                if (d < bd) { bd = d; best = q }
+            }
+        }
+        return best
+    }
+
+    private fun onWallInside(w: Wall, x: Float, y: Float): Boolean {
+        val dx = w.bx - w.ax; val dy = w.by - w.ay
+        val l2 = (dx * dx + dy * dy).coerceAtLeast(1e-6f)
+        val u = ((x - w.ax) * dx + (y - w.ay) * dy) / l2
+        val d = hypot(x - (w.ax + dx * u), y - (w.ay + dy * u))
+        return u > 0.001f && u < 0.999f && d < 0.05f && hypot(x - w.ax, y - w.ay) > 0.05f && hypot(x - w.bx, y - w.by) > 0.05f
+    }
+
+    /** Où planter le piquet pour l'angle (nx, ny) : sur l'axe du mur, ou sur l'angle extérieur du bâtiment selon pegOuter. */
+    fun pegPoint(nx: Float, ny: Float, lv: Int): Pair<Float, Float> {
+        if (!pegOuter) return nx to ny
+        val ws = walls.filter { it.lv == lv }
+        if (ws.any { onWallInside(it, nx, ny) }) return nx to ny
+        val inc = ws.filter { hypot(it.ax - nx, it.ay - ny) < 0.05f || hypot(it.bx - nx, it.by - ny) < 0.05f }
+        if (inc.size != 2) return nx to ny
+        // centre du bâtiment : moyenne des extrémités de murs
+        var cx = 0f; var cy = 0f; var n = 0
+        for (w in ws) { cx += w.ax + w.bx; cy += w.ay + w.by; n += 2 }
+        if (n == 0) return nx to ny
+        cx /= n; cy /= n
+        val ox = nx - cx; val oy = ny - cy
+        val dirs = ArrayList<FloatArray>()      // [px, py, dx, dy] : droite décalée vers l'extérieur
+        for (w in inc) {
+            val atA = hypot(w.ax - nx, w.ay - ny) < 0.05f
+            var dx = if (atA) w.bx - w.ax else w.ax - w.bx
+            var dy = if (atA) w.by - w.ay else w.ay - w.by
+            val l = hypot(dx, dy).coerceAtLeast(1e-6f); dx /= l; dy /= l
+            var vx = -dy; var vy = dx
+            if (vx * ox + vy * oy < 0f) { vx = -vx; vy = -vy }
+            dirs.add(floatArrayOf(nx + vx * w.t / 2, ny + vy * w.t / 2, dx, dy))
+        }
+        val a = dirs[0]; val b = dirs[1]
+        val det = a[2] * (-b[3]) - a[3] * (-b[2])
+        if (abs(det) < 0.05f) return nx to ny
+        val rx = b[0] - a[0]; val ry = b[1] - a[1]
+        val sA = (rx * (-b[3]) - ry * (-b[2])) / det
+        return (a[0] + a[2] * sA) to (a[1] + a[3] * sA)
+    }
+
+    /** Appui avec l'outil Piquet : choisit le piquet touché (un second appui le renomme) ; sinon plante un piquet à l'extrémité de mur la plus proche, ou à l'endroit touché. */
+    fun pegTap(x: Float, y: Float, tol: Float) {
+        val hit = pegs.lastOrNull { it.lv == level && hypot(x - it.x, y - it.y) <= max(0.25f, tol * 0.7f) }
+        if (hit != null) {
+            if (sel == Sel.P(hit.id)) pegDialog = PegDlg(hit.id, hit.name) else sel = Sel.P(hit.id)
+            return
+        }
+        val node = wallEndNear(x, y, tol)
+        snapshot()
+        val id = nextId++
+        if (node != null) {
+            val pt = pegPoint(node.first, node.second, level)
+            pegs.add(Piquet(id, nextPegName(), pt.first, pt.second, level, node.first, node.second, false))
+        } else {
+            val pt = snap(x, y)
+            pegs.add(Piquet(id, nextPegName(), pt.first, pt.second, level, pt.first, pt.second, true))
+        }
+        sel = Sel.P(id)
+    }
+
+    /** Murs qui se rejoignent en angle (ou bout libre) : les points à piquer, dans l'ordre du tour du bâtiment en partant d'en haut à gauche. */
+    fun cornerNodes(): List<Pair<Float, Float>> {
+        val ws = walls.filter { it.lv == level }
+        if (ws.isEmpty()) return emptyList()
+        val pts = ArrayList<Pair<Float, Float>>()
+        for (w in ws) for (q in listOf(w.ax to w.ay, w.bx to w.by)) if (pts.none { hypot(it.first - q.first, it.second - q.second) < 0.05f }) pts.add(q)
+        val res = ArrayList<Pair<Float, Float>>()
+        for (q in pts) {
+            if (ws.any { onWallInside(it, q.first, q.second) }) continue          // mur qui s'appuie sur un autre : ce n'est pas un angle
+            val dirs = ArrayList<Double>()
+            for (w in ws) {
+                if (hypot(w.ax - q.first, w.ay - q.second) < 0.05f) dirs.add(atan2((w.by - w.ay).toDouble(), (w.bx - w.ax).toDouble()))
+                else if (hypot(w.bx - q.first, w.by - q.second) < 0.05f) dirs.add(atan2((w.ay - w.by).toDouble(), (w.ax - w.bx).toDouble()))
+            }
+            // deux murs dans le prolongement l'un de l'autre : mur droit ou jonction en T / en croix, ce n'est pas un angle
+            var straight = false
+            for (i in dirs.indices) for (j in i + 1 until dirs.size) {
+                var d = abs(dirs[i] - dirs[j]) % (2 * PI); if (d > PI) d = 2 * PI - d
+                if (abs(d - PI) < 0.03) straight = true
+            }
+            if (straight) continue
+            res.add(q)
+        }
+        if (res.size < 2) return res
+        val cx = res.map { it.first }.average().toFloat(); val cy = res.map { it.second }.average().toFloat()
+        val sorted = res.sortedBy { atan2((it.second - cy).toDouble(), (it.first - cx).toDouble()) }
+        val start = sorted.indices.minByOrNull { sorted[it].first + sorted[it].second } ?: 0
+        return sorted.drop(start) + sorted.take(start)
+    }
+
+    /** Pique d'un coup tous les angles des murs du niveau (A, B, C… en faisant le tour du bâtiment). Retourne le nombre de piquets posés. */
+    fun pegAllCorners(): Int {
+        val nodes = cornerNodes().filter { q -> pegs.none { it.lv == level && hypot(it.nx - q.first, it.ny - q.second) < 0.05f } }
+        if (nodes.isEmpty()) return 0
+        snapshot()
+        for (q in nodes) {
+            val pt = pegPoint(q.first, q.second, level)
+            pegs.add(Piquet(nextId++, nextPegName(), pt.first, pt.second, level, q.first, q.second, false))
+        }
+        multi = emptyList()
+        return nodes.size
+    }
+
+    /** Choisit où se plantent les piquets (axe du mur ou angle extérieur) et replace ceux qui sont accrochés à un mur. */
+    fun choosePegOuter(v: Boolean) {
+        if (pegOuter == v) return
+        snapshot()
+        pegOuter = v
+        for (g in pegs.toList()) if (!g.free) { val pt = pegPoint(g.nx, g.ny, g.lv); updatePeg(g.copy(x = pt.first, y = pt.second)) }
+    }
+
+    fun renamePeg(id: Long, name: String) {
+        val g = pegs.firstOrNull { it.id == id } ?: return
+        val clean = name.trim().take(6)
+        if (clean.isEmpty() || clean == g.name) return
+        snapshot(); updatePeg(g.copy(name = clean))
+    }
+
+    /** Retire tous les piquets du niveau affiché. */
+    fun clearPegs(): Int {
+        val n = pegs.count { it.lv == level }
+        if (n == 0) return 0
+        snapshot(); pegs.removeAll { it.lv == level }; multi = emptyList()
+        return n
+    }
+
+    private fun pdist(a: Piquet, b: Piquet) = hypot(a.x - b.x, a.y - b.y)
+
+    /** Distances entre piquets qui se suivent (le dernier rejoint le premier s'il y en a au moins 3). */
+    fun pegSegments(): List<PegSeg> {
+        val l = pegList(); val n = l.size
+        if (n < 2) return emptyList()
+        return (0 until (if (n >= 3) n else 1)).map { PegSeg(l[it], l[(it + 1) % n], pdist(l[it], l[(it + 1) % n])) }
+    }
+
+    /** Diagonales (A–C et B–D) : seulement pour 4 piquets, comme sur un chantier pour vérifier l'équerre. */
+    fun pegDiagonals(): List<PegSeg> {
+        val l = pegList()
+        if (l.size != 4) return emptyList()
+        return listOf(PegSeg(l[0], l[2], pdist(l[0], l[2])), PegSeg(l[1], l[3], pdist(l[1], l[3])))
+    }
+
+    /** Angle intérieur au piquet n°i (degrés), entre les deux piquets voisins. */
+    fun pegAngle(i: Int): Float? {
+        val l = pegList(); val n = l.size
+        if (n < 3 || i !in 0 until n) return null
+        val a = l[(i + n - 1) % n]; val g = l[i]; val b = l[(i + 1) % n]
+        val ux = a.x - g.x; val uy = a.y - g.y; val vx = b.x - g.x; val vy = b.y - g.y
+        val lu = hypot(ux, uy); val lv = hypot(vx, vy)
+        if (lu < 1e-4f || lv < 1e-4f) return null
+        val cs = ((ux * vx + uy * vy) / (lu * lv)).coerceIn(-1f, 1f)
+        return Math.toDegrees(acos(cs).toDouble()).toFloat()
+    }
+
+    /** Contrôle d'équerre pour 4 piquets : les deux diagonales doivent être égales. Texte clair pour l'utilisateur (null s'il n'y a pas 4 piquets). */
+    fun pegSquareReport(): String? {
+        val l = pegList()
+        if (l.size != 4) return null
+        val d = pegDiagonals()
+        val diff = abs(d[0].len - d[1].len)
+        val opp = abs(pdist(l[0], l[1]) - pdist(l[2], l[3])) < 0.01f && abs(pdist(l[1], l[2]) - pdist(l[3], l[0])) < 0.01f
+        return when {
+            diff <= 0.01f && opp -> "Les deux diagonales sont égales (%.2f m) : le bâtiment est d'équerre.".format(d[0].len)
+            diff <= 0.01f -> "Les diagonales sont égales, mais les côtés opposés ne le sont pas : vérifiez les longueurs."
+            else -> "Écart de %d cm entre les diagonales : le bâtiment n'est pas d'équerre, à corriger.".format((diff * 100).roundToInt())
+        }
+    }
+
+
+    // ---- axes de construction (lignes d'axe A–A, B–B…) : au centre des murs, l'intervalle entre deux axes se calcule tout seul
+
+    /** Direction (unitaire, toujours tournée vers la droite ou vers le bas) d'un axe. */
+    private fun axeDir(a: Axe): FloatArray {
+        var dx = a.x2 - a.x1; var dy = a.y2 - a.y1
+        val l = hypot(dx, dy).coerceAtLeast(1e-6f); dx /= l; dy /= l
+        if (dx < -1e-4f || (abs(dx) <= 1e-4f && dy < 0f)) { dx = -dx; dy = -dy }
+        return floatArrayOf(dx, dy)
+    }
+
+    /** Direction « en travers » d'un axe, toujours tournée vers la droite ou vers le bas : les axes se rangent de gauche à droite, de haut en bas. */
+    private fun axeNorm(d: FloatArray): FloatArray {
+        var nx = -d[1]; var ny = d[0]
+        if (nx < -1e-4f || (abs(nx) <= 1e-4f && ny < 0f)) { nx = -nx; ny = -ny }
+        return floatArrayOf(nx, ny)
+    }
+
+    /** Position de l'axe en travers de sa direction (sert à ranger les axes parallèles dans l'ordre et à mesurer l'intervalle). */
+    private fun axeOffset(a: Axe): Float { val n = axeNorm(axeDir(a)); return a.x1 * n[0] + a.y1 * n[1] }
+
+    private class AxeGroup(val ux: Float, val uy: Float, val list: List<Axe>)
+
+    /** Axes parallèles rangés ensemble, du premier au dernier dans le sens de la largeur. */
+    private fun axeGroups(): List<AxeGroup> {
+        val dirs = ArrayList<FloatArray>(); val lists = ArrayList<ArrayList<Axe>>()
+        for (a in axes) {
+            val d = axeDir(a)
+            var k = dirs.indexOfFirst { abs(it[0] * d[1] - it[1] * d[0]) < 0.02f }
+            if (k < 0) { dirs.add(d); lists.add(ArrayList()); k = dirs.size - 1 }
+            lists[k].add(a)
+        }
+        return dirs.indices.map { i -> AxeGroup(dirs[i][0], dirs[i][1], lists[i].sortedBy { axeOffset(it) }) }
+    }
+
+    /** Épaisseur des murs posés sur l'axe (la plus grande), 0 si aucun mur n'est dessus : 10, 15 ou 20 cm de brique, par exemple. */
+    fun axeThickness(a: Axe): Float {
+        val d = axeDir(a); val nx = -d[1]; val ny = d[0]
+        val o = a.x1 * nx + a.y1 * ny
+        val s1 = a.x1 * d[0] + a.y1 * d[1]; val s2 = a.x2 * d[0] + a.y2 * d[1]
+        val lo = min(s1, s2) - 0.05f; val hi = max(s1, s2) + 0.05f
+        var t = 0f
+        for (w in walls) {
+            val l = w.len
+            if (l < 0.05f) continue
+            val wx = (w.bx - w.ax) / l; val wy = (w.by - w.ay) / l
+            if (abs(wx * d[1] - wy * d[0]) > 0.02f) continue
+            if (abs(w.ax * nx + w.ay * ny - o) > 0.03f) continue
+            val w1 = w.ax * d[0] + w.ay * d[1]; val w2 = w.bx * d[0] + w.by * d[1]
+            if (max(w1, w2) < lo || min(w1, w2) > hi) continue
+            t = max(t, w.t)
+        }
+        return t
+    }
+
+    /**
+     * Place les bulles des axes (au-delà de chaque extrémité) et les intervalles entre axes voisins (chaîne de cotes au-delà des bulles).
+     * su = pixels par mètre divisés par l'unité de dessin de l'écran : les distances en pixels deviennent des mètres.
+     */
+    fun axeLayout(su: Float): AxeLayout {
+        val ext = 54f / su; val ch = 104f / su
+        val bubbles = ArrayList<AxeBubble>(); val gaps = ArrayList<AxeGap>()
+        for (g in axeGroups()) {
+            val ux = g.ux; val uy = g.uy
+            val gn = axeNorm(floatArrayOf(ux, uy)); val nx = gn[0]; val ny = gn[1]
+            var lo = Float.MAX_VALUE
+            for (a in g.list) {
+                val s1 = a.x1 * ux + a.y1 * uy; val s2 = a.x2 * ux + a.y2 * uy
+                val sa = min(s1, s2); val sb = max(s1, s2)
+                val o = a.x1 * nx + a.y1 * ny
+                bubbles.add(AxeBubble(a, ux * (sa - ext) + nx * o, uy * (sa - ext) + ny * o))
+                bubbles.add(AxeBubble(a, ux * (sb + ext) + nx * o, uy * (sb + ext) + ny * o))
+                lo = min(lo, sa)
+            }
+            val sc = lo - ext - ch
+            for (i in 0 until g.list.size - 1) {
+                val a = g.list[i]; val b = g.list[i + 1]
+                val oa = a.x1 * nx + a.y1 * ny; val ob = b.x1 * nx + b.y1 * ny
+                val d = ob - oa
+                if (d < 0.02f) continue
+                gaps.add(AxeGap(
+                    a, b, d, axeThickness(a), axeThickness(b),
+                    ux * sc + nx * (oa + ob) / 2, uy * sc + ny * (oa + ob) / 2,
+                    ux * sc + nx * oa, uy * sc + ny * oa, ux * sc + nx * ob, uy * sc + ny * ob))
+            }
+        }
+        return AxeLayout(bubbles, gaps)
+    }
+
+    /** Intervalles entre axes voisins (distance axe à axe, entre faces intérieures, hors tout). */
+    fun axeGaps(): List<AxeGap> = axeLayout(60f).gaps
+
+    /** Prochain nom libre pour un axe : A, B, C… / 1, 2, 3… selon le réglage des noms. */
+    fun axeNextName(horizontal: Boolean): String {
+        val used = axes.map { it.name.uppercase() }.toSet()
+        fun first(gen: (Int) -> String): String { var i = 0; while (gen(i).uppercase() in used) i++; return gen(i) }
+        return when {
+            axeNames == 1 || (axeNames == 2 && horizontal) -> first { (it + 1).toString() }
+            else -> first { pegLetter(it) }
+        }
+    }
+
+    private fun axeCreate(x1: Float, y1: Float, x2: Float, y2: Float): Axe {
+        val a = Axe(nextId++, axeNextName(abs(x2 - x1) >= abs(y2 - y1)), x1, y1, x2, y2)
+        axes.add(a)
+        return a
+    }
+
+    /** L'axe d'un mur : la ligne qui passe au centre de ce mur et de tous les murs dans son prolongement. Renvoie l'axe et s'il vient d'être créé. */
+    private fun axeOnWall(w: Wall): Pair<Axe, Boolean> {
+        val l = w.len.coerceAtLeast(1e-4f)
+        var ux = (w.bx - w.ax) / l; var uy = (w.by - w.ay) / l
+        if (ux < -1e-4f || (abs(ux) <= 1e-4f && uy < 0f)) { ux = -ux; uy = -uy }
+        val wn = axeNorm(floatArrayOf(ux, uy)); val nx = wn[0]; val ny = wn[1]
+        val o = w.ax * nx + w.ay * ny
+        var lo = min(w.ax * ux + w.ay * uy, w.bx * ux + w.by * uy)
+        var hi = max(w.ax * ux + w.ay * uy, w.bx * ux + w.by * uy)
+        var changed = true
+        while (changed) {
+            changed = false
+            for (v in walls) {
+                if (v.lv != w.lv || v.len < 0.05f) continue
+                val vx = (v.bx - v.ax) / v.len; val vy = (v.by - v.ay) / v.len
+                if (abs(vx * uy - vy * ux) > 0.02f) continue
+                if (abs(v.ax * nx + v.ay * ny - o) > 0.03f) continue
+                val s1 = v.ax * ux + v.ay * uy; val s2 = v.bx * ux + v.by * uy
+                val a = min(s1, s2); val b = max(s1, s2)
+                if (a > hi + 0.06f || b < lo - 0.06f) continue
+                if (a < lo - 1e-4f) { lo = a; changed = true }
+                if (b > hi + 1e-4f) { hi = b; changed = true }
+            }
+        }
+        for (a in axes) {
+            val d = axeDir(a)
+            if (abs(d[0] * uy - d[1] * ux) > 0.02f) continue
+            if (abs(axeOffset(a) - o) > 0.03f) continue
+            val s1 = a.x1 * ux + a.y1 * uy; val s2 = a.x2 * ux + a.y2 * uy
+            if (max(s1, s2) < lo - 0.06f || min(s1, s2) > hi + 0.06f) continue
+            return a to false
+        }
+        return axeCreate(ux * lo + nx * o, uy * lo + ny * o, ux * hi + nx * o, uy * hi + ny * o) to true
+    }
+
+    private fun axeSegDist(x: Float, y: Float, x1: Float, y1: Float, x2: Float, y2: Float): Float {
+        val dx = x2 - x1; val dy = y2 - y1
+        val l2 = (dx * dx + dy * dy).coerceAtLeast(1e-6f)
+        val t = (((x - x1) * dx + (y - y1) * dy) / l2).coerceIn(0f, 1f)
+        return hypot(x - (x1 + dx * t), y - (y1 + dy * t))
+    }
+
+    /** Axe touché en (x, y) : sa bulle ou sa ligne. */
+    fun axeSelAt(x: Float, y: Float, su: Float): Sel? {
+        val lay = axeLayout(su)
+        val r = 20f / su
+        lay.bubbles.lastOrNull { hypot(x - it.x, y - it.y) <= r }?.let { return Sel.X(it.axe.id) }
+        val rl = max(0.12f, 12f / su)
+        var best: Axe? = null; var bd = rl
+        for (a in axes) {
+            val d = axeSegDist(x, y, a.x1, a.y1, a.x2, a.y2)
+            if (d < bd) { bd = d; best = a }
+        }
+        return best?.let { Sel.X(it.id) }
+    }
+
+    /**
+     * Appui avec l'outil Piquet en mode Axes : touche une cote pour changer l'intervalle, un axe pour le choisir (un second appui le renomme),
+     * un mur pour tirer son axe, ou deux points dans le vide pour tracer un axe libre. Renvoie un message à afficher, ou null.
+     */
+    fun axeTap(x: Float, y: Float, tol: Float, su: Float): String? {
+        val pend = axePending
+        if (pend != null) {
+            axePending = null
+            val e = snap(x, y)
+            var ex = e.first; var ey = e.second
+            if (abs(ex - pend.first) < 0.15f) ex = pend.first
+            if (abs(ey - pend.second) < 0.15f) ey = pend.second
+            if (hypot(ex - pend.first, ey - pend.second) < 0.3f) return "Axe annulé : le point d'arrivée est trop près du départ"
+            snapshot()
+            sel = Sel.X(axeCreate(pend.first, pend.second, ex, ey).id)
+            return null
+        }
+        if (axeDims) {
+            val gh = axeLayout(su).gaps.firstOrNull { abs(x - it.lx) <= 46f / su && abs(y - it.ly) <= 17f / su }
+            if (gh != null) { gapDialog = GapDlg(gh.a.id, gh.b.id); return null }
+        }
+        val hit = axeSelAt(x, y, su)
+        if (hit is Sel.X) {
+            if (sel == hit) axes.firstOrNull { it.id == hit.id }?.let { axeDialog = AxeDlg(it.id, it.name) } else sel = hit
+            return null
+        }
+        val near = nearestWall(x, y, tol)
+        if (near != null) {
+            snapshot()
+            val r = axeOnWall(near.first)
+            if (!r.second) history.removeLastOrNull()
+            sel = Sel.X(r.first.id)
+            return null
+        }
+        axePending = snap(x, y)
+        return "Touchez le point d'arrivée de l'axe"
+    }
+
+    /** Tire d'un coup l'axe de chaque mur du niveau (axes verticaux de gauche à droite, puis horizontaux de haut en bas). Renvoie le nombre d'axes créés. */
+    fun axeAllWalls(): Int {
+        val ws = walls.filter { it.lv == level && it.len > 0.3f }
+        if (ws.isEmpty()) return 0
+        val before = axes.size
+        snapshot()
+        val vertical = ws.filter { abs(it.bx - it.ax) < abs(it.by - it.ay) }.sortedBy { (it.ax + it.bx) / 2 }
+        val horizontal = ws.filter { abs(it.bx - it.ax) >= abs(it.by - it.ay) }.sortedBy { (it.ay + it.by) / 2 }
+        for (w in vertical + horizontal) axeOnWall(w)
+        if (axes.size == before) { history.removeLastOrNull(); return 0 }
+        multi = emptyList()
+        return axes.size - before
+    }
+
+    fun selectAxes() { multi = axes.map { Sel.X(it.id) } }
+
+    /** Retire tous les axes. Renvoie leur nombre. */
+    fun clearAxes(): Int {
+        val n = axes.size
+        if (n == 0) return 0
+        snapshot(); axes.clear(); multi = emptyList(); axePending = null
+        return n
+    }
+
+    fun renameAxe(id: Long, name: String) {
+        val a = axes.firstOrNull { it.id == id } ?: return
+        val clean = name.trim().take(4)
+        if (clean.isEmpty() || clean == a.name) return
+        snapshot()
+        val i = axes.indexOfFirst { it.id == id }
+        axes[i] = a.copy(name = clean)
+    }
+
+    /** Choisit le mode de l'outil Piquet : 0 = piquets, 1 = axes. */
+    fun choosePegMode(m: Int) {
+        if (pegMode == m) return
+        pegMode = m; axePending = null; multi = emptyList()
+    }
+
+    /** Choisit comment se nomment les axes (lettres, chiffres, ou les deux) et renomme ceux qui existent déjà. */
+    fun chooseAxeNames(v: Int) {
+        if (axeNames == v || axes.isEmpty()) { axeNames = v; return }
+        snapshot()
+        axeNames = v
+        val old = axes.toList()
+        axes.clear()
+        // renommage dans l'ordre habituel : verticaux de gauche à droite, puis horizontaux de haut en bas
+        val vert = old.filter { val d = axeDir(it); abs(d[0]) < abs(d[1]) }.sortedBy { axeOffset(it) }
+        val hor = old.filter { val d = axeDir(it); abs(d[0]) >= abs(d[1]) }.sortedBy { axeOffset(it) }
+        for (a in vert + hor) axes.add(a.copy(name = axeNextName(abs(a.x2 - a.x1) >= abs(a.y2 - a.y1))))
+        axes.sortBy { a -> old.indexOfFirst { it.id == a.id } }
+    }
+
+    /**
+     * Étire le bâtiment : tout point situé au-delà de la droite (n·P ≥ seuil) glisse de delta le long de n (murs, poteaux, dalles, objets, escaliers,
+     * textes, piquets, axes, sur tous les niveaux). onlyOn : seuls les points exactement sur la droite bougent (le reste s'étire).
+     */
+    private fun stretchAlong(nx: Float, ny: Float, thr: Float, delta: Float, onlyOn: Boolean) {
+        fun moves(px: Float, py: Float): Boolean { val o = px * nx + py * ny; return if (onlyOn) abs(o - thr) <= 0.02f else o >= thr - 0.02f }
+        fun mx(px: Float, py: Float) = if (moves(px, py)) px + nx * delta else px
+        fun my(px: Float, py: Float) = if (moves(px, py)) py + ny * delta else py
+        for (i in walls.indices) { val w = walls[i]; walls[i] = w.copy(ax = mx(w.ax, w.ay), ay = my(w.ax, w.ay), bx = mx(w.bx, w.by), by = my(w.bx, w.by)) }
+        for (i in columns.indices) { val c = columns[i]; columns[i] = c.copy(x = mx(c.x, c.y), y = my(c.x, c.y)) }
+        for (i in decos.indices) { val d = decos[i]; decos[i] = d.copy(x = mx(d.x, d.y), y = my(d.x, d.y)) }
+        for (i in stairs.indices) { val st = stairs[i]; stairs[i] = st.copy(x = mx(st.x, st.y), y = my(st.x, st.y)) }
+        for (i in texts.indices) { val t = texts[i]; texts[i] = t.copy(x = mx(t.x, t.y), y = my(t.x, t.y)) }
+        for (i in slabs.indices) { val sl = slabs[i]; slabs[i] = sl.copy(pts = sl.pts.map { q -> mx(q.first, q.second) to my(q.first, q.second) }) }
+        for (i in axes.indices) { val a = axes[i]; axes[i] = a.copy(x1 = mx(a.x1, a.y1), y1 = my(a.x1, a.y1), x2 = mx(a.x2, a.y2), y2 = my(a.x2, a.y2)) }
+        for (i in pegs.indices) {
+            val g = pegs[i]
+            if (g.free) {
+                val px = mx(g.x, g.y); val py = my(g.x, g.y)
+                pegs[i] = g.copy(x = px, y = py, nx = px, ny = py)
+            } else {
+                val qx = mx(g.nx, g.ny); val qy = my(g.nx, g.ny)
+                val pt = pegPoint(qx, qy, g.lv)
+                pegs[i] = g.copy(x = pt.first, y = pt.second, nx = qx, ny = qy)
+            }
+        }
+    }
+
+    /**
+     * Change l'intervalle entre deux axes voisins : le second axe (et les murs qui sont dessus) glisse ; avec « tout ce qui est au-delà suit »,
+     * le reste du bâtiment glisse aussi. basis : 0 = valeur axe à axe, 1 = entre faces intérieures, 2 = hors tout. Renvoie un message pour l'écran.
+     */
+    fun setAxeGap(aId: Long, bId: Long, value: Float, basis: Int): String {
+        val g = axeGaps().firstOrNull { it.a.id == aId && it.b.id == bId } ?: return "Cet intervalle n'existe plus"
+        val nd = when (basis) { 1 -> value + g.ta / 2 + g.tb / 2; 2 -> value - g.ta / 2 - g.tb / 2; else -> value }
+        if (nd < 0.1f || nd > 200f) return "Intervalle impossible : choisissez une autre mesure"
+        val delta = nd - g.d
+        if (abs(delta) < 0.0005f) return "L'intervalle ne change pas"
+        val gn = axeNorm(axeDir(g.b))
+        snapshot()
+        stretchAlong(gn[0], gn[1], axeOffset(g.b), delta, !axeFollow)
+        return "Intervalle %s – %s : %.2f m d'axe en axe. Les murs ont suivi.".format(g.a.name, g.b.name, nd)
+    }
+
+    /** Flèches du panneau : glisse l'axe choisi en travers de lui-même, les murs suivent. */
+    private fun nudgeAxe(dx: Float, dy: Float) {
+        val sx = multi.firstOrNull { it is Sel.X } as? Sel.X ?: return
+        val a = axes.firstOrNull { it.id == sx.id } ?: return
+        val gn = axeNorm(axeDir(a)); val nx = gn[0]; val ny = gn[1]
+        val delta = dx * nx + dy * ny
+        if (abs(delta) < 1e-4f) return
+        snapshot()
+        stretchAlong(nx, ny, axeOffset(a), delta, !axeFollow)
+    }
+
     fun updateStair(st: Stair) { val i = stairs.indexOfFirst { it.id == st.id }; if (i >= 0) stairs[i] = st }
 
     /** Pose un escalier ; les marches d'entrée se calent toutes seules contre le mur touché (devant la porte la plus proche). */
@@ -549,6 +1135,8 @@ class Project {
                 is Sel.D -> { decos.removeAll { it.id == s.id } }
                 is Sel.T -> { stairs.removeAll { it.id == s.id } }
                 is Sel.L -> { texts.removeAll { it.id == s.id } }
+                is Sel.P -> { pegs.removeAll { it.id == s.id } }
+                is Sel.X -> { axes.removeAll { it.id == s.id } }
             }
         }
         multi = emptyList()
@@ -1378,6 +1966,25 @@ class Project {
             xa.put(o)
         }
         root.put("texts", xa)
+        val pa = JSONArray()
+        for (pg in pegs) {
+            val o = JSONObject()
+            o.put("id", pg.id); o.put("name", pg.name); o.put("x", pg.x.toDouble()); o.put("y", pg.y.toDouble())
+            o.put("nx", pg.nx.toDouble()); o.put("ny", pg.ny.toDouble()); o.put("free", pg.free)
+            if (pg.lv != 0) o.put("lv", pg.lv)
+            pa.put(o)
+        }
+        root.put("pegs", pa)
+        val xa2 = JSONArray()
+        for (ax in axes) {
+            val o = JSONObject()
+            o.put("id", ax.id); o.put("name", ax.name)
+            o.put("x1", ax.x1.toDouble()); o.put("y1", ax.y1.toDouble()); o.put("x2", ax.x2.toDouble()); o.put("y2", ax.y2.toDouble())
+            xa2.put(o)
+        }
+        root.put("axes", xa2)
+        root.put("axeNames", axeNames); root.put("axeDims", axeDims); root.put("axeFollow", axeFollow)
+        root.put("pegLines", pegLines); root.put("pegDiag", pegDiag); root.put("pegOuter", pegOuter)
         val r = JSONObject()
         r.put("enabled", roof.enabled); r.put("type", roof.type.name); r.put("ridgeX", roof.ridgeX)
         r.put("pitch", roof.pitch.toDouble()); r.put("overhang", roof.overhang.toDouble()); r.put("thick", roof.thick.toDouble())
@@ -1390,7 +1997,7 @@ class Project {
 
     fun fromJson(txt: String) {
         val root = JSONObject(txt)
-        walls.clear(); openings.clear(); columns.clear(); slabs.clear(); decos.clear(); stairs.clear(); texts.clear(); history.clear(); future.clear(); multi = emptyList()
+        walls.clear(); openings.clear(); columns.clear(); slabs.clear(); decos.clear(); stairs.clear(); texts.clear(); pegs.clear(); axes.clear(); axePending = null; pegMode = 0; history.clear(); future.clear(); multi = emptyList()
         var maxId = 0L
         root.optJSONArray("walls")?.let { a ->
             for (i in 0 until a.length()) {
@@ -1473,6 +2080,25 @@ class Project {
                 maxId = max(maxId, o.getLong("id"))
             }
         }
+        root.optJSONArray("pegs")?.let { a ->
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                val px = o.fl("x", 0f); val py = o.fl("y", 0f)
+                pegs.add(Piquet(
+                    id = o.getLong("id"), name = o.optString("name", "?"), x = px, y = py, lv = o.optInt("lv", 0),
+                    nx = o.fl("nx", px), ny = o.fl("ny", py), free = o.optBoolean("free", false)))
+                maxId = max(maxId, o.getLong("id"))
+            }
+        }
+        root.optJSONArray("axes")?.let { a ->
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                axes.add(Axe(o.getLong("id"), o.optString("name", "?"), o.fl("x1", 0f), o.fl("y1", 0f), o.fl("x2", 0f), o.fl("y2", 0f)))
+                maxId = max(maxId, o.getLong("id"))
+            }
+        }
+        axeNames = root.optInt("axeNames", 0).coerceIn(0, 2); axeDims = root.optBoolean("axeDims", true); axeFollow = root.optBoolean("axeFollow", true)
+        pegLines = root.optBoolean("pegLines", true); pegDiag = root.optBoolean("pegDiag", true); pegOuter = root.optBoolean("pegOuter", false)
         root.optJSONObject("roof")?.let { r ->
             roof = Roof(
                 enabled = r.optBoolean("enabled", false), type = r.enm("type", RoofType.GABLE), ridgeX = r.optBoolean("ridgeX", true),
@@ -1483,7 +2109,7 @@ class Project {
         nextId = max(root.optLong("nextId", 1L), maxId + 1)
         floorH = root.fl("floorH", 3.0f).coerceIn(2.2f, 5f)
         lvMin = root.optInt("lvMin", -1); lvMax = root.optInt("lvMax", 1)
-        val used = walls.map { it.lv } + columns.map { it.lv } + slabs.map { it.lv } + decos.map { it.lv } + stairs.map { it.lv } + texts.map { it.lv }
+        val used = walls.map { it.lv } + columns.map { it.lv } + slabs.map { it.lv } + decos.map { it.lv } + stairs.map { it.lv } + texts.map { it.lv } + pegs.map { it.lv }
         if (used.isNotEmpty()) { lvMin = min(lvMin, used.min()); lvMax = max(lvMax, used.max()) }
         lvMin = lvMin.coerceIn(-3, 0); lvMax = lvMax.coerceIn(0, 9)
         level = root.optInt("level", 0).coerceIn(lvMin, lvMax)
@@ -1520,6 +2146,11 @@ class Project {
 
     /** only : si un outil est donné, on ne touche que les éléments de son genre (ex. WINDOW = seulement les fenêtres). */
     fun pick(x: Float, y: Float, wallR: Float = 0.35f, only: Tool? = null): Sel? {
+        if (only == null || only == Tool.PEG) {
+            val r = if (only == Tool.PEG) max(wallR, 0.3f) else 0.2f
+            pegs.lastOrNull { it.lv == level && hypot(x - it.x, y - it.y) <= r }?.let { return Sel.P(it.id) }
+            if (only == Tool.PEG) return null
+        }
         if (only == null || only == Tool.TEXT) {
             texts.lastOrNull { it.lv == level && textHit(it, x, y, 0.12f) }?.let { return Sel.L(it.id) }
             if (only == Tool.TEXT) return null
@@ -1580,6 +2211,7 @@ class Project {
     private var mvDeco: Deco? = null
     private var mvStair: Stair? = null
     private var mvText: Texte? = null
+    private var mvPeg: Piquet? = null
 
     private var mvFixed: Pair<Float, Float>? = null
 
@@ -1594,13 +2226,14 @@ class Project {
     private var gDecos: List<Deco> = emptyList()
     private var gStairs: List<Stair> = emptyList()
     private var gTexts: List<Texte> = emptyList()
+    private var gPegs: List<Piquet> = emptyList()
     private var gOps: List<Opening> = emptyList()
     private var gLinked: List<Pair<Wall, Boolean>> = emptyList()
 
     private fun beginGroup(x: Float, y: Float) {
         snapshot()
         mvStart = x to y; mvFixed = null
-        mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvStair = null; mvText = null; mvLinked = emptyList(); mvMode = 0
+        mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvStair = null; mvText = null; mvPeg = null; mvLinked = emptyList(); mvMode = 0
         val cur = multi
         gWalls = cur.filterIsInstance<Sel.W>().mapNotNull { s -> walls.firstOrNull { it.id == s.id } }
         val wid = gWalls.map { it.id }.toSet()
@@ -1609,6 +2242,7 @@ class Project {
         gDecos = cur.filterIsInstance<Sel.D>().mapNotNull { s -> decos.firstOrNull { it.id == s.id } }
         gStairs = cur.filterIsInstance<Sel.T>().mapNotNull { s -> stairs.firstOrNull { it.id == s.id } }
         gTexts = cur.filterIsInstance<Sel.L>().mapNotNull { s -> texts.firstOrNull { it.id == s.id } }
+        gPegs = cur.filterIsInstance<Sel.P>().mapNotNull { s -> pegs.firstOrNull { it.id == s.id } }
         // une porte ou une fenêtre dont le mur est aussi choisi suit son mur ; sinon elle glisse le long de son mur
         gOps = cur.filterIsInstance<Sel.O>().mapNotNull { s -> openings.firstOrNull { it.id == s.id } }.filter { it.wallId !in wid }
         val linked = ArrayList<Pair<Wall, Boolean>>()
@@ -1631,6 +2265,7 @@ class Project {
         for (d in gDecos) updateDeco(d.copy(x = d.x + dx, y = d.y + dy))
         for (st in gStairs) updateStair(st.copy(x = st.x + dx, y = st.y + dy))
         for (tx in gTexts) updateText(tx.copy(x = tx.x + dx, y = tx.y + dy))
+        for (pg in gPegs) updatePeg(pg.copy(x = pg.x + dx, y = pg.y + dy, free = true))
         for (sl in gSlabs) updateSlab(sl.copy(pts = sl.pts.map { (it.first + dx) to (it.second + dy) }))
         for (o in gOps) {
             val wl = walls.firstOrNull { it.id == o.wallId } ?: continue
@@ -1648,6 +2283,7 @@ class Project {
     /** Déplace exactement la sélection de (dx, dy) mètres (flèches du panneau). */
     fun nudge(dx: Float, dy: Float) {
         if (multi.isEmpty()) return
+        if (multi.any { it is Sel.X }) { nudgeAxe(dx, dy); return }
         beginGroup(0f, 0f)
         applyGroup(dx, dy)
         moveFinish()
@@ -1678,7 +2314,7 @@ class Project {
             }
         }
         snapshot(); sel = s; mvStart = x to y; mvFixed = null; mvGroup = false
-        mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvStair = null; mvText = null; mvLinked = emptyList(); mvMode = 0
+        mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvStair = null; mvText = null; mvPeg = null; mvLinked = emptyList(); mvMode = 0
         when (s) {
             is Sel.W -> {
                 val w = walls.first { it.id == s.id }; mvWall = w
@@ -1707,6 +2343,8 @@ class Project {
             is Sel.D -> mvDeco = decos.first { it.id == s.id }
             is Sel.T -> mvStair = stairs.first { it.id == s.id }
             is Sel.L -> mvText = texts.first { it.id == s.id }
+            is Sel.P -> mvPeg = pegs.first { it.id == s.id }
+            is Sel.X -> {}
         }
         return true
     }
@@ -1757,6 +2395,7 @@ class Project {
         mvDeco?.let { updateDeco(it.copy(x = it.x + dx, y = it.y + dy)) }
         mvStair?.let { updateStair(it.copy(x = it.x + dx, y = it.y + dy)) }
         mvText?.let { updateText(it.copy(x = it.x + dx, y = it.y + dy)) }
+        mvPeg?.let { updatePeg(it.copy(x = it.x + dx, y = it.y + dy, free = true)) }
         mvSlab?.let { s -> updateSlab(s.copy(pts = s.pts.map { (it.first + dx) to (it.second + dy) })) }
         mvOp?.let { o ->
             val wl = walls.firstOrNull { it.id == o.wallId } ?: return
@@ -1785,7 +2424,7 @@ class Project {
     }
 
     fun levelCount(k: Int): Int =
-        walls.count { it.lv == k } + columns.count { it.lv == k } + slabs.count { it.lv == k } + decos.count { it.lv == k } + stairs.count { it.lv == k } + texts.count { it.lv == k }
+        walls.count { it.lv == k } + columns.count { it.lv == k } + slabs.count { it.lv == k } + decos.count { it.lv == k } + stairs.count { it.lv == k } + texts.count { it.lv == k } + pegs.count { it.lv == k }
 
     fun addLevelUp(): String {
         if (lvMax >= 9) return "Nombre maximum d'étages atteint"
@@ -1843,6 +2482,8 @@ class Project {
                     is Sel.L -> texts.firstOrNull { it.id == sl.id }?.let { t ->
                         val nid = nextId++; texts.add(t.copy(id = nid, x = t.x + ox, y = t.y + oy, lv = toLevel)); made.add(Sel.L(nid))
                     }
+                    is Sel.P -> {}
+                    is Sel.X -> {}
                     is Sel.O -> {}
                 }
             }
@@ -1854,6 +2495,244 @@ class Project {
         if (newWalls.isNotEmpty() && (dx != 0f || dy != 0f || toLevel != level)) healJunctions(newWalls, 0.03f)
         multi = made
         return if (n == 1) "Copie créée" else "$n copies créées"
+    }
+
+    // ---------------------------------------------------------------- transformations : rotation, symétrie, décalage, alignement, division
+    private fun rm(v: Float) = (v * 1000).roundToInt() / 1000f
+    private fun normDeg(a: Float): Float { var r = a % 360f; if (r < 0f) r += 360f; if (r >= 359.995f) r = 0f; return r }
+
+    /** Éléments que l'on peut tourner ou retourner (les portes et fenêtres suivent leur mur ; les axes ne se transforment pas). */
+    private fun transformable(): List<Sel> = multi.filter { it !is Sel.O && it !is Sel.X }
+
+    /** Rectangle (xmin, ymin, xmax, ymax) qui contient les points de la sélection, ou null si rien n'est choisi. */
+    fun selBounds(): FloatArray? {
+        var x0 = Float.MAX_VALUE; var y0 = Float.MAX_VALUE; var x1 = -Float.MAX_VALUE; var y1 = -Float.MAX_VALUE
+        var n = 0
+        fun add(x: Float, y: Float) { x0 = min(x0, x); y0 = min(y0, y); x1 = max(x1, x); y1 = max(y1, y); n++ }
+        for (s in transformable()) when (s) {
+            is Sel.W -> walls.firstOrNull { it.id == s.id }?.let { add(it.ax, it.ay); add(it.bx, it.by) }
+            is Sel.C -> columns.firstOrNull { it.id == s.id }?.let { add(it.x, it.y) }
+            is Sel.S -> slabs.firstOrNull { it.id == s.id }?.let { b -> for (q in b.pts) add(q.first, q.second) }
+            is Sel.D -> decos.firstOrNull { it.id == s.id }?.let { add(it.x, it.y) }
+            is Sel.T -> stairs.firstOrNull { it.id == s.id }?.let { add(it.x, it.y) }
+            is Sel.L -> texts.firstOrNull { it.id == s.id }?.let { add(it.x, it.y) }
+            is Sel.P -> pegs.firstOrNull { it.id == s.id }?.let { add(it.x, it.y) }
+            else -> {}
+        }
+        return if (n == 0) null else floatArrayOf(x0, y0, x1, y1)
+    }
+
+    /**
+     * Applique à toute la sélection une transformation du plan (rotation ou symétrie).
+     * map : nouvelle position d'un point ; rotDeco / rotText : nouvel angle (degrés) ; mirrored : la transformation retourne le dessin
+     * (les portes et fenêtres changent de côté, les escaliers changent de sens) ; swapCols : les poteaux se tournent d'un quart de tour.
+     */
+    private fun mapSelection(map: (Float, Float) -> Pair<Float, Float>, rotDeco: (Float) -> Float, rotText: (Float) -> Float, mirrored: Boolean, swapCols: Boolean) {
+        val wallIds = HashSet<Long>()
+        for (s in transformable()) when (s) {
+            is Sel.W -> walls.firstOrNull { it.id == s.id }?.let { w ->
+                val a = map(w.ax, w.ay); val b = map(w.bx, w.by)
+                updateWall(w.copy(ax = rm(a.first), ay = rm(a.second), bx = rm(b.first), by = rm(b.second))); wallIds.add(w.id)
+            }
+            is Sel.C -> columns.firstOrNull { it.id == s.id }?.let { c ->
+                val q = map(c.x, c.y)
+                updateColumn(c.copy(x = rm(q.first), y = rm(q.second), size = if (swapCols) c.depth else c.size, depth = if (swapCols) c.size else c.depth))
+            }
+            is Sel.S -> slabs.firstOrNull { it.id == s.id }?.let { b ->
+                updateSlab(b.copy(pts = b.pts.map { q -> map(q.first, q.second).let { rm(it.first) to rm(it.second) } }))
+            }
+            is Sel.D -> decos.firstOrNull { it.id == s.id }?.let { d ->
+                val q = map(d.x, d.y)
+                updateDeco(d.copy(x = rm(q.first), y = rm(q.second), rot = normDeg(rotDeco(d.rot))))
+            }
+            is Sel.T -> stairs.firstOrNull { it.id == s.id }?.let { t ->
+                val q = map(t.x, t.y)
+                updateStair(t.copy(x = rm(q.first), y = rm(q.second), rot = normDeg(rotDeco(t.rot)), mirror = if (mirrored) !t.mirror else t.mirror))
+            }
+            is Sel.L -> texts.firstOrNull { it.id == s.id }?.let { t ->
+                val q = map(t.x, t.y)
+                updateText(t.copy(x = rm(q.first), y = rm(q.second), rot = normDeg(rotText(t.rot))))
+            }
+            is Sel.P -> pegs.firstOrNull { it.id == s.id }?.let { g ->
+                val q = map(g.x, g.y); val a = map(g.nx, g.ny)
+                updatePeg(g.copy(x = rm(q.first), y = rm(q.second), nx = rm(a.first), ny = rm(a.second), free = true))
+            }
+            else -> {}
+        }
+        if (mirrored) for (o in openings.toList()) if (o.wallId in wallIds) updateOpening(o.copy(flipSide = !o.flipSide))
+        if (wallIds.isNotEmpty()) healJunctions(wallIds, 0.03f)
+    }
+
+    /** Tourne la sélection autour de son centre. deg > 0 : dans le sens des aiguilles d'une montre (comme à l'écran). */
+    fun rotateSel(deg: Float): String {
+        val b = selBounds() ?: return if (multi.any { it is Sel.X }) "Les axes ne se tournent pas" else "Touchez d'abord ce qu'il faut tourner"
+        val d = deg % 360f
+        if (abs(d) < 0.01f) return "Entrez un angle (par exemple 90)"
+        val cx = (b[0] + b[2]) / 2; val cy = (b[1] + b[3]) / 2
+        val th = Math.toRadians(d.toDouble()); val c = cos(th).toFloat(); val sn = sin(th).toFloat()
+        val q = d / 90f
+        val quarter = abs(q - q.roundToInt()) < 0.001f && q.roundToInt() % 2 != 0
+        snapshot()
+        mapSelection(
+            { x, y -> val dx = x - cx; val dy = y - cy; (cx + dx * c - dy * sn) to (cy + dx * sn + dy * c) },
+            { it + d }, { it + d }, false, quarter)
+        val hasCol = transformable().any { it is Sel.C }
+        return "Tourné de %s°".format(if (d == d.roundToInt().toFloat()) d.roundToInt().toString() else "%.1f".format(d)) +
+            (if (hasCol && !quarter) " (les poteaux restent droits : seule leur place tourne)" else "")
+    }
+
+    /** Retourne la sélection comme dans un miroir. leftRight = vrai : le gauche passe à droite ; faux : le haut passe en bas. */
+    fun mirrorSel(leftRight: Boolean): String {
+        val b = selBounds() ?: return if (multi.any { it is Sel.X }) "Les axes ne se retournent pas" else "Touchez d'abord ce qu'il faut retourner"
+        val cx = (b[0] + b[2]) / 2; val cy = (b[1] + b[3]) / 2
+        snapshot()
+        if (leftRight) mapSelection({ x, y -> (2 * cx - x) to y }, { -it }, { -it }, true, false)
+        else mapSelection({ x, y -> x to (2 * cy - y) }, { 180f - it }, { -it }, true, false)
+        return if (leftRight) "Retourné : gauche et droite échangés" else "Retourné : haut et bas échangés"
+    }
+
+    /**
+     * Copie parallèle des murs choisis, à la distance dist (m), du côté de la direction (dirX, dirY) : (0,-1) haut, (0,1) bas, (-1,0) gauche, (1,0) droite.
+     * Les murs presque parallèles à la direction ne peuvent pas être décalés de ce côté : ils sont ignorés.
+     */
+    fun offsetWalls(dist: Float, dirX: Int, dirY: Int): String {
+        val ws = multi.filterIsInstance<Sel.W>().mapNotNull { s -> walls.firstOrNull { it.id == s.id } }
+        if (ws.isEmpty()) return "Choisissez au moins un mur à décaler"
+        if (dist < 0.01f) return "Entrez la distance du décalage"
+        val dl = hypot(dirX.toFloat(), dirY.toFloat())
+        if (dl < 0.5f) return "Choisissez une direction"
+        val ux = dirX / dl; val uy = dirY / dl
+        val plan = ArrayList<Wall>(); var skipped = 0
+        for (w in ws) {
+            val l = w.len
+            if (l < 1e-3f) continue
+            val dx = (w.bx - w.ax) / l; val dy = (w.by - w.ay) / l
+            var nx = -dy; var ny = dx
+            val sd = nx * ux + ny * uy
+            if (abs(sd) < 0.3f) { skipped++; continue }
+            if (sd < 0f) { nx = -nx; ny = -ny }
+            plan.add(w.copy(ax = rm(w.ax + nx * dist), ay = rm(w.ay + ny * dist), bx = rm(w.bx + nx * dist), by = rm(w.by + ny * dist)))
+        }
+        if (plan.isEmpty()) return "Ces murs sont dans le sens de la direction choisie : prenez une autre direction pour les décaler"
+        snapshot()
+        val made = ArrayList<Sel>(); val ids = HashSet<Long>()
+        for (w in plan) { val nid = nextId++; walls.add(w.copy(id = nid)); made.add(Sel.W(nid)); ids.add(nid) }
+        healJunctions(ids, 0.03f)
+        multi = made
+        val base = if (plan.size == 1) "Mur décalé de %.2f m".format(dist) else "${plan.size} murs décalés de %.2f m".format(dist)
+        return if (skipped > 0) "$base ($skipped ignoré${if (skipped > 1) "s" else ""} : dans le sens de la direction)" else base
+    }
+
+    /** Rectangle (xmin, ymin, xmax, ymax) qui contient tout l'élément, épaisseur et taille comprises. */
+    private fun extentOf(s: Sel): FloatArray? = when (s) {
+        is Sel.W -> walls.firstOrNull { it.id == s.id }?.let { w ->
+            val l = w.len.coerceAtLeast(1e-4f)
+            val nx = -(w.by - w.ay) / l * w.t / 2; val ny = (w.bx - w.ax) / l * w.t / 2
+            val xs = floatArrayOf(w.ax + nx, w.ax - nx, w.bx + nx, w.bx - nx); val ys = floatArrayOf(w.ay + ny, w.ay - ny, w.by + ny, w.by - ny)
+            floatArrayOf(xs.min(), ys.min(), xs.max(), ys.max())
+        }
+        is Sel.C -> columns.firstOrNull { it.id == s.id }?.let { floatArrayOf(it.x - it.size / 2, it.y - it.depth / 2, it.x + it.size / 2, it.y + it.depth / 2) }
+        is Sel.S -> slabs.firstOrNull { it.id == s.id }?.let { b ->
+            floatArrayOf(b.pts.minOf { it.first }, b.pts.minOf { it.second }, b.pts.maxOf { it.first }, b.pts.maxOf { it.second })
+        }
+        is Sel.D -> decos.firstOrNull { it.id == s.id }?.let { d ->
+            val r = Math.toRadians(d.rot.toDouble()); val c = abs(cos(r)).toFloat(); val sn = abs(sin(r)).toFloat()
+            val hx = (d.w * c + d.d * sn) / 2; val hy = (d.w * sn + d.d * c) / 2
+            floatArrayOf(d.x - hx, d.y - hy, d.x + hx, d.y + hy)
+        }
+        is Sel.T -> stairs.firstOrNull { it.id == s.id }?.let { t ->
+            val g = stairGeo(t)
+            val r = Math.toRadians(t.rot.toDouble()); val c = abs(cos(r)).toFloat(); val sn = abs(sin(r)).toFloat()
+            val hx = g.hu * c + g.hv * sn; val hy = g.hu * sn + g.hv * c
+            floatArrayOf(t.x - hx, t.y - hy, t.x + hx, t.y + hy)
+        }
+        is Sel.L -> texts.firstOrNull { it.id == s.id }?.let { floatArrayOf(it.x, it.y, it.x, it.y) }
+        is Sel.P -> pegs.firstOrNull { it.id == s.id }?.let { floatArrayOf(it.x, it.y, it.x, it.y) }
+        else -> null
+    }
+
+    private fun shiftOne(s: Sel, dx: Float, dy: Float) {
+        when (s) {
+            is Sel.W -> walls.firstOrNull { it.id == s.id }?.let { updateWall(it.copy(ax = rm(it.ax + dx), ay = rm(it.ay + dy), bx = rm(it.bx + dx), by = rm(it.by + dy))) }
+            is Sel.C -> columns.firstOrNull { it.id == s.id }?.let { updateColumn(it.copy(x = rm(it.x + dx), y = rm(it.y + dy))) }
+            is Sel.S -> slabs.firstOrNull { it.id == s.id }?.let { b -> updateSlab(b.copy(pts = b.pts.map { rm(it.first + dx) to rm(it.second + dy) })) }
+            is Sel.D -> decos.firstOrNull { it.id == s.id }?.let { updateDeco(it.copy(x = rm(it.x + dx), y = rm(it.y + dy))) }
+            is Sel.T -> stairs.firstOrNull { it.id == s.id }?.let { updateStair(it.copy(x = rm(it.x + dx), y = rm(it.y + dy))) }
+            is Sel.L -> texts.firstOrNull { it.id == s.id }?.let { updateText(it.copy(x = rm(it.x + dx), y = rm(it.y + dy))) }
+            is Sel.P -> pegs.firstOrNull { it.id == s.id }?.let { updatePeg(it.copy(x = rm(it.x + dx), y = rm(it.y + dy), free = true)) }
+            else -> {}
+        }
+    }
+
+    /** Aligne les éléments choisis sur le bord (ou le centre) de l'ensemble qu'ils forment. */
+    fun alignSel(mode: AlignMode): String {
+        val ext = transformable().mapNotNull { s -> extentOf(s)?.let { s to it } }
+        if (ext.size < 2) return "Choisissez au moins deux éléments à aligner (touchez-les avec « Choisir »)"
+        val x0 = ext.minOf { it.second[0] }; val y0 = ext.minOf { it.second[1] }
+        val x1 = ext.maxOf { it.second[2] }; val y1 = ext.maxOf { it.second[3] }
+        val moves = ArrayList<Triple<Sel, Float, Float>>()
+        for ((s, e) in ext) {
+            var dx = 0f; var dy = 0f
+            when (mode) {
+                AlignMode.LEFT -> dx = x0 - e[0]
+                AlignMode.RIGHT -> dx = x1 - e[2]
+                AlignMode.CENTER_X -> dx = (x0 + x1) / 2 - (e[0] + e[2]) / 2
+                AlignMode.TOP -> dy = y0 - e[1]
+                AlignMode.BOTTOM -> dy = y1 - e[3]
+                AlignMode.CENTER_Y -> dy = (y0 + y1) / 2 - (e[1] + e[3]) / 2
+            }
+            if (abs(dx) > 0.0005f || abs(dy) > 0.0005f) moves.add(Triple(s, dx, dy))
+        }
+        if (moves.isEmpty()) return "Ces éléments sont déjà alignés"
+        snapshot()
+        val wallIds = HashSet<Long>()
+        for ((s, dx, dy) in moves) { shiftOne(s, dx, dy); if (s is Sel.W) wallIds.add(s.id) }
+        if (wallIds.isNotEmpty()) healJunctions(wallIds, 0.03f)
+        return "${moves.size} élément${if (moves.size > 1) "s" else ""} aligné${if (moves.size > 1) "s" else ""} : ${mode.label.lowercase()}"
+    }
+
+    /** Coupe chaque mur choisi en n parties égales. Refuse de couper une porte ou une fenêtre en deux. */
+    fun divideWalls(n: Int): String {
+        val ws = multi.filterIsInstance<Sel.W>().mapNotNull { s -> walls.firstOrNull { it.id == s.id } }
+        if (ws.isEmpty()) return "Choisissez le mur à diviser"
+        if (n < 2) return "Choisissez au moins 2 parties"
+        val parts = n.coerceAtMost(20)
+        for (w in ws) {
+            val l = w.len
+            if (l / parts < 0.1f) return "Ce mur est trop court pour être coupé en $parts parties (chaque partie ferait moins de 10 cm)"
+            for (o in openings) {
+                if (o.wallId != w.id) continue
+                val a = o.t * l - o.w / 2; val b = o.t * l + o.w / 2
+                for (k in 1 until parts) {
+                    val c = l * k / parts
+                    if (c > a + 0.005f && c < b - 0.005f)
+                        return "La ${if (o.type == OType.DOOR) "porte" else "fenêtre"} serait coupée en deux : déplacez-la, ou choisissez un autre nombre de parties"
+                }
+            }
+        }
+        snapshot()
+        val made = ArrayList<Sel>()
+        for (w in ws) {
+            val l = w.len
+            val px = FloatArray(parts + 1) { k -> if (k == 0) w.ax else if (k == parts) w.bx else rm(w.ax + (w.bx - w.ax) * k / parts) }
+            val py = FloatArray(parts + 1) { k -> if (k == 0) w.ay else if (k == parts) w.by else rm(w.ay + (w.by - w.ay) * k / parts) }
+            val ids = LongArray(parts) { k -> if (k == 0) w.id else nextId++ }
+            for (k in 0 until parts) {
+                val piece = w.copy(id = ids[k], ax = px[k], ay = py[k], bx = px[k + 1], by = py[k + 1])
+                if (k == 0) updateWall(piece) else walls.add(piece)
+            }
+            for (o in openings.toList()) {
+                if (o.wallId != w.id) continue
+                val pos = o.t * l
+                val k = (pos / (l / parts)).toInt().coerceIn(0, parts - 1)
+                val plen = hypot(px[k + 1] - px[k], py[k + 1] - py[k]).coerceAtLeast(1e-4f)
+                val half = o.w / 2 / plen
+                updateOpening(o.copy(wallId = ids[k], t = ((pos - k * (l / parts)) / plen).coerceIn(half, (1 - half).coerceAtLeast(half))))
+            }
+            for (id in ids) made.add(Sel.W(id))
+        }
+        multi = made
+        return if (ws.size == 1) "Mur coupé en $parts parties égales" else "${ws.size} murs coupés en $parts parties égales"
     }
 
     /** Copie la sélection (ou tout le niveau si rien n'est choisi) vers un autre niveau, à la même place. */
@@ -1990,7 +2869,12 @@ class Project {
                 xs.add(st.x + u * cr - v * sr); ys.add(st.y + u * sr + v * cr)
             }
         }
-        if (xs.isEmpty()) return floatArrayOf(0f, 0f, 10f, 8f)
+        if (xs.isEmpty() && axes.isEmpty()) return floatArrayOf(0f, 0f, 10f, 8f)
+        if (axes.isNotEmpty()) {
+            // les bulles et les cotes des axes se posent autour du bâtiment : on leur garde de la place
+            for (a in axes) { xs.add(a.x1); xs.add(a.x2); ys.add(a.y1); ys.add(a.y2) }
+            return floatArrayOf(xs.min() - 1.5f, ys.min() - 1.5f, xs.max() + 1.2f, ys.max() + 1.2f)
+        }
         return floatArrayOf(xs.min(), ys.min(), xs.max(), ys.max())
     }
 }

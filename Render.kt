@@ -416,6 +416,195 @@ object Render {
                 }
             }
         }
+        // axes de construction (bulles A–A et intervalles), puis le piquetage : cordeau et distances entre piquets, diagonales, piquets lettrés
+        drawAxes2d(c, p, u, s, sels, { v -> sx(v) }, { v -> sy(v) })
+        drawPegs2d(c, p, lvl, u, sels, { v -> sx(v) }, { v -> sy(v) })
+    }
+
+    /**
+     * Axes de construction : ligne d'axe en traits-points rouges, bulle lettrée à chaque bout (A–A), et chaîne de cotes entre axes voisins
+     * (l'intervalle d'axe à axe) au-delà des bulles. L'axe choisi est entouré de bleu.
+     */
+    private fun drawAxes2d(c: Canvas, p: Project, u: Float, s: Float, sels: List<Sel>, sx: (Float) -> Float, sy: (Float) -> Float) {
+        val pend = p.axePending
+        if (p.axes.isEmpty() && pend == null) return
+        val red = 0xFFC62828.toInt(); val teal = 0xFF00695C.toInt()
+        val lay = p.axeLayout(s / u)
+        val byAxe = lay.bubbles.groupBy { it.axe.id }
+        val line = paint(red, Paint.Style.STROKE, 1.8f * u).apply { pathEffect = DashPathEffect(floatArrayOf(18f * u, 5f * u, 3f * u, 5f * u), 0f) }
+        val hi = paint(0xFF1E88E5.toInt(), Paint.Style.STROKE, 4f * u)
+        for (a in p.axes) {
+            val b = byAxe[a.id] ?: continue
+            if (b.size < 2) continue
+            if (Sel.X(a.id) in sels) c.drawLine(sx(b[0].x), sy(b[0].y), sx(b[1].x), sy(b[1].y), hi)
+            c.drawLine(sx(b[0].x), sy(b[0].y), sx(b[1].x), sy(b[1].y), line)
+        }
+        if (p.axeDims && lay.gaps.isNotEmpty()) {
+            val ln = paint(teal, Paint.Style.STROKE, 1.6f * u)
+            val ext = paint(0xFF4DB6AC.toInt(), Paint.Style.STROKE, 1f * u).apply { pathEffect = DashPathEffect(floatArrayOf(5f * u, 5f * u), 0f) }
+            val fill = paint(0xE6006A5C.toInt())
+            val pillText = paint(Color.WHITE).apply { textSize = 16f * u; textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+            val done = HashSet<Pair<Long, Boolean>>()
+            for (g in lay.gaps) {
+                val x1 = sx(g.ax); val y1 = sy(g.ay); val x2 = sx(g.bx); val y2 = sy(g.by)
+                val dl = hypot(x2 - x1, y2 - y1)
+                if (dl < 1f) continue
+                // lignes de rappel : de la bulle de chaque axe jusqu'à la chaîne de cotes
+                for ((ax2, px, py) in listOf(Triple(g.a, x1, y1), Triple(g.b, x2, y2))) {
+                    if (!done.add(ax2.id to true)) continue
+                    val lb = byAxe[ax2.id]?.firstOrNull() ?: continue
+                    c.drawLine(sx(lb.x), sy(lb.y), px, py, ext)
+                }
+                c.drawLine(x1, y1, x2, y2, ln)
+                val tx = -(y2 - y1) / dl * 7f * u; val ty = (x2 - x1) / dl * 7f * u
+                c.drawLine(x1 - tx, y1 - ty, x1 + tx, y1 + ty, ln); c.drawLine(x2 - tx, y2 - ty, x2 + tx, y2 + ty, ln)
+                val txt = "%.2f m".format(g.d)
+                val tw = pillText.measureText(txt) + 14f * u
+                val mx = sx(g.lx); val my = sy(g.ly)
+                c.drawRoundRect(RectF(mx - tw / 2, my - 12f * u, mx + tw / 2, my + 12f * u), 8f * u, 8f * u, fill)
+                c.drawText(txt, mx, my + 6f * u, pillText)
+            }
+        }
+        val br = max(14f * u, 11f)
+        val ring = paint(red, Paint.Style.STROKE, 2.2f * u)
+        for (b in lay.bubbles) {
+            val x = sx(b.x); val y = sy(b.y)
+            val tp = paint(0xFF263238.toInt()).apply { textSize = br * (if (b.axe.name.length > 2) 0.85f else 1.15f); textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+            val hw = max(br, tp.measureText(b.axe.name) / 2 + 5f * u)
+            val rc = RectF(x - hw, y - br, x + hw, y + br)
+            c.drawRoundRect(rc, br, br, paint(Color.WHITE)); c.drawRoundRect(rc, br, br, ring)
+            c.drawText(b.axe.name, x, y + tp.textSize * 0.35f, tp)
+            if (Sel.X(b.axe.id) in sels) c.drawRoundRect(RectF(rc.left - 4f * u, rc.top - 4f * u, rc.right + 4f * u, rc.bottom + 4f * u), br + 4f * u, br + 4f * u, hi)
+        }
+        if (pend != null) {
+            c.drawCircle(sx(pend.first), sy(pend.second), 8f * u, paint(red))
+            c.drawCircle(sx(pend.first), sy(pend.second), 8f * u, paint(Color.WHITE, Paint.Style.STROKE, 2.5f * u))
+        }
+    }
+
+    /** Piquets de chantier : trait de cordeau avec la distance, diagonales d'équerrage, piquet (point) relié à sa pastille lettrée placée vers l'extérieur. */
+    private fun drawPegs2d(c: Canvas, p: Project, lvl: Int, u: Float, sels: List<Sel>, sx: (Float) -> Float, sy: (Float) -> Float) {
+        val pg = p.pegs.filter { it.lv == lvl }
+        if (pg.isEmpty()) return
+        val orange = 0xFFE65100.toInt()
+        var cx = 0f; var cy = 0f
+        for (g in pg) { cx += sx(g.x); cy += sy(g.y) }
+        cx /= pg.size; cy /= pg.size
+        fun outward(x: Float, y: Float): FloatArray {
+            val dx = x - cx; val dy = y - cy; val l = hypot(dx, dy)
+            return if (l < 3f || pg.size < 2) floatArrayOf(0.7071f, -0.7071f) else floatArrayOf(dx / l, dy / l)
+        }
+        val pillText = paint(Color.WHITE).apply { textSize = 17f * u; textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+        fun pill(txt: String, x: Float, y: Float, fill: Paint) {
+            val tw = pillText.measureText(txt) + 14f * u
+            c.drawRoundRect(RectF(x - tw / 2, y - 12f * u, x + tw / 2, y + 12f * u), 8f * u, 8f * u, fill)
+            c.drawText(txt, x, y + 6f * u, pillText)
+        }
+        if (p.pegLines && pg.size >= 2) {
+            val dash = paint(orange, Paint.Style.STROKE, 2.5f * u).apply { pathEffect = DashPathEffect(floatArrayOf(12f * u, 8f * u), 0f) }
+            val fill = paint(0xE6BF360C.toInt())
+            for (sg in p.pegSegments()) {
+                if (sg.a.lv != lvl) continue
+                val x1 = sx(sg.a.x); val y1 = sy(sg.a.y); val x2 = sx(sg.b.x); val y2 = sy(sg.b.y)
+                c.drawLine(x1, y1, x2, y2, dash)
+                val mx = (x1 + x2) / 2; val my = (y1 + y2) / 2
+                val o = outward(mx, my)
+                pill("%.2f m".format(sg.len), mx + o[0] * 24f * u, my + o[1] * 24f * u, fill)
+            }
+        }
+        if (p.pegDiag) {
+            val dash = paint(0xFF6A1B9A.toInt(), Paint.Style.STROKE, 2f * u).apply { pathEffect = DashPathEffect(floatArrayOf(6f * u, 8f * u), 0f) }
+            val fill = paint(0xE64A148C.toInt())
+            for ((i, sg) in p.pegDiagonals().withIndex()) {
+                val x1 = sx(sg.a.x); val y1 = sy(sg.a.y); val x2 = sx(sg.b.x); val y2 = sy(sg.b.y)
+                c.drawLine(x1, y1, x2, y2, dash)
+                val fr = if (i == 0) 0.3f else 0.7f          // les deux étiquettes ne se recouvrent pas au croisement
+                pill("%.2f m".format(sg.len), x1 + (x2 - x1) * fr, y1 + (y2 - y1) * fr, fill)
+            }
+        }
+        val br = max(13f * u, 11f)
+        val ring = paint(Color.WHITE, Paint.Style.STROKE, 2.5f * u)
+        val lead = paint(orange, Paint.Style.STROKE, 2f * u)
+        val hi = paint(0xFF1E88E5.toInt(), Paint.Style.STROKE, 3.5f * u)
+        val dot = max(5f * u, 4f)
+        for (g in pg) {
+            val x = sx(g.x); val y = sy(g.y)
+            val o = outward(x, y)
+            val tp = paint(Color.WHITE).apply { textSize = br * (if (g.name.length > 2) 0.95f else 1.25f); textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+            val hw = max(br, tp.measureText(g.name) / 2 + 6f * u)
+            val bx = x + o[0] * (hw + 12f * u); val by = y + o[1] * (br + 12f * u)
+            c.drawLine(x, y, bx, by, lead)
+            c.drawCircle(x, y, dot, paint(orange)); c.drawCircle(x, y, dot, ring)
+            val rc = RectF(bx - hw, by - br, bx + hw, by + br)
+            c.drawRoundRect(rc, br, br, paint(orange)); c.drawRoundRect(rc, br, br, ring)
+            c.drawText(g.name, bx, by + tp.textSize * 0.35f, tp)
+            if (Sel.P(g.id) in sels) {
+                c.drawRoundRect(RectF(rc.left - 5f * u, rc.top - 5f * u, rc.right + 5f * u, rc.bottom + 5f * u), br + 5f * u, br + 5f * u, hi)
+                c.drawCircle(x, y, dot + 5f * u, hi)
+            }
+        }
+    }
+
+
+    /** Page « Piquetage » (PDF) : le plan du niveau affiché avec ses piquets, et la fiche des distances, diagonales et angles à reporter sur le terrain. */
+    fun pegSheet(c: Canvas, p: Project, w: Float, h: Float) {
+        val pw = w * 0.58f
+        c.save(); c.clipRect(0f, 0f, pw, h)
+        val (s, ox, oy) = fitPlan(p, pw, h)
+        plan(c, p, pw, h, s, ox, oy)
+        c.restore()
+        val x0 = pw + 20f; val maxW = w - x0 - 16f
+        val head = paint(0xFF0D2A6B.toInt()).apply { textSize = 15f; isFakeBoldText = true }
+        val tight = p.axes.isNotEmpty()                  // avec les axes, la fiche est plus longue : lignes plus serrées
+        val body = paint(0xFF263238.toInt()).apply { textSize = if (tight) 11.5f else 13f }
+        val bold = paint(0xFF263238.toInt()).apply { textSize = if (tight) 11.5f else 13f; isFakeBoldText = true }
+        val rule = paint(0xFFCFD8DC.toInt(), Paint.Style.STROKE, 1f)
+        var y = 24f
+        fun title(t: String) { y += if (tight) 6f else 10f; c.drawText(t, x0, y, head); y += 5f; c.drawLine(x0, y, x0 + maxW, y, rule); y += if (tight) 13f else 17f }
+        fun row(a: String, b: String) {
+            if (y > h - 10f) return
+            c.drawText(a, x0, y, body)
+            val bw = bold.measureText(b); c.drawText(b, x0 + maxW - bw, y, bold); y += if (tight) 14.5f else 18f
+        }
+        fun wrap(t: String, pt: Paint) {
+            var line = ""
+            for (word in t.split(' ')) {
+                val tryLine = if (line.isEmpty()) word else "$line $word"
+                if (pt.measureText(tryLine) > maxW && line.isNotEmpty()) { if (y <= h - 12f) c.drawText(line, x0, y, pt); y += 17f; line = word } else line = tryLine
+            }
+            if (line.isNotEmpty()) { if (y <= h - 12f) c.drawText(line, x0, y, pt); y += 17f }
+        }
+        val lst = p.pegList()
+        title("Fiche de piquetage · " + levelName(p.level))
+        row("Position des piquets", if (p.pegOuter) "angle extérieur" else "axe des murs")
+        row("Nombre de piquets", lst.size.toString())
+        val segs = p.pegSegments()
+        if (segs.isNotEmpty()) {
+            title("Distances (cordeau)")
+            for (sg in segs) row(sg.a.name + " → " + sg.b.name, "%.2f m".format(sg.len))
+        }
+        val dg = p.pegDiagonals()
+        if (dg.isNotEmpty()) {
+            title("Diagonales")
+            for (sg in dg) row(sg.a.name + " → " + sg.b.name, "%.2f m".format(sg.len))
+        }
+        if (lst.size >= 3) {
+            title("Angles aux piquets")
+            for (i in lst.indices) p.pegAngle(i)?.let { row("Piquet " + lst[i].name, "%.1f°".format(it)) }
+        }
+        p.pegSquareReport()?.let { rep -> title("Contrôle d'équerre"); wrap(rep, bold) }
+        if (p.axes.isNotEmpty()) {
+            val small = paint(0xFF607D8B.toInt()).apply { textSize = 10f }
+            title("Axes · intervalles")
+            val gp = p.axeGaps()
+            if (gp.isEmpty()) row("Axes tracés", p.axes.size.toString())
+            for (g in gp) {
+                row(g.a.name + " → " + g.b.name + " (d'axe en axe)", "%.2f m".format(g.d))
+                if ((g.ta > 0f || g.tb > 0f) && y <= h - 10f) {
+                    c.drawText("faces intérieures %.2f m · hors tout %.2f m".format(g.inner, g.outer), x0 + 10f, y - 4f, small); y += 10f
+                }
+            }
+        }
     }
 
 
@@ -1423,7 +1612,7 @@ object Render {
     }
 
     /** yaw/pitch en radians. ortho=true → vue de façade orthographique. */
-    fun view3d(c: Canvas, p: Project, w: Float, h: Float, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, dims: Int = 0, texts: Boolean = true) {
+    fun view3d(c: Canvas, p: Project, w: Float, h: Float, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, dims: Int = 0, texts: Boolean = true, pegs: Boolean = true) {
         c.drawRect(0f, 0f, w, h, Paint().apply { shader = LinearGradient(0f, 0f, 0f, h, 0xFF8DB9E4.toInt(), 0xFFEAF1F7.toInt(), Shader.TileMode.CLAMP) })
         val b = p.bounds()
         val cx = (b[0] + b[2]) / 2; val cy = -(b[1] + b[3]) / 2
@@ -1570,7 +1759,76 @@ object Render {
         if (texts && !ortho && p.texts.isNotEmpty()) {
             drawTexts3d(c, p, w, h, faces, tp, hidden, f, dist, { pts -> polyPath(pts) }) { v -> tr(v) }
         }
+        if (pegs && !ortho && p.pegs.isNotEmpty()) {
+            drawPegs3d(c, p, w, h, f, dist) { v -> tr(v) }
+        }
+        if (pegs && !ortho && p.axes.isNotEmpty()) {
+            drawAxes3d(c, p, w, h, f, dist) { v -> tr(v) }
+        }
         if (dims > 0 && vis.isNotEmpty()) drawDims3d(c, p, vis, dims, w, h, zBot, zTop) { v -> tr(v) }
+    }
+
+    /** Axes en 3D : une ligne d'axe tracée au sol, avec une perche et une bulle lettrée à chaque bout. */
+    private fun drawAxes3d(c: Canvas, p: Project, w: Float, h: Float, f: Float, dist: Float, tr: (FloatArray) -> FloatArray) {
+        val red = 0xFFC62828.toInt()
+        val line = paint(red, Paint.Style.STROKE, 2f).apply { pathEffect = DashPathEffect(floatArrayOf(14f, 6f, 3f, 6f), 0f) }
+        for (a in p.axes) {
+            val l = hypot(a.x2 - a.x1, a.y2 - a.y1).coerceAtLeast(1e-4f)
+            val dx = (a.x2 - a.x1) / l; val dy = (a.y2 - a.y1) / l
+            val ends = listOf((a.x1 - dx * 0.8f) to (a.y1 - dy * 0.8f), (a.x2 + dx * 0.8f) to (a.y2 + dy * 0.8f))
+            val s0 = tr(W(ends[0].first, ends[0].second, 0.03f)); val s1 = tr(W(ends[1].first, ends[1].second, 0.03f))
+            c.drawLine(s0[0], s0[1], s1[0], s1[1], line)
+            for (e in ends) {
+                val base = tr(W(e.first, e.second, 0.03f)); val top = tr(W(e.first, e.second, 1.3f))
+                val k = f / (dist + base[2])
+                if (top[0] < -40f || top[0] > w + 40f || top[1] < -40f || top[1] > h + 40f) continue
+                c.drawLine(base[0], base[1], top[0], top[1], paint(red, Paint.Style.STROKE, max(1.5f, 0.03f * k)))
+                val r = (0.2f * k).coerceIn(9f, 22f)
+                val cy = top[1] - r
+                val tp = paint(0xFF263238.toInt()).apply { textSize = r * (if (a.name.length > 2) 0.85f else 1.15f); textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+                val hw = max(r, tp.measureText(a.name) / 2 + 4f)
+                val rc = RectF(top[0] - hw, cy - r, top[0] + hw, cy + r)
+                c.drawRoundRect(rc, r, r, paint(Color.WHITE))
+                c.drawRoundRect(rc, r, r, paint(red, Paint.Style.STROKE, 2f))
+                c.drawText(a.name, top[0], cy + tp.textSize * 0.35f, tp)
+            }
+        }
+    }
+
+    /** Piquets en 3D : un petit pieu de bois planté au sol, sa pastille lettrée au-dessus, et le cordeau tendu entre les piquets qui se suivent. */
+    private fun drawPegs3d(c: Canvas, p: Project, w: Float, h: Float, f: Float, dist: Float, tr: (FloatArray) -> FloatArray) {
+        val fh = p.floorH
+        val list = p.pegs.filter { it.lv <= p.viewTo }
+        if (list.isEmpty()) return
+        val orange = 0xFFE65100.toInt()
+        if (p.pegLines) {
+            for (lv in list.map { it.lv }.distinct()) {
+                val l = list.filter { it.lv == lv }
+                if (l.size < 2) continue
+                val z = lv * fh + 0.45f
+                val cord = paint(0xFFE65100.toInt(), Paint.Style.STROKE, 2.2f)
+                for (i in 0 until (if (l.size >= 3) l.size else 1)) {
+                    val a = tr(W(l[i].x, l[i].y, z)); val b = tr(W(l[(i + 1) % l.size].x, l[(i + 1) % l.size].y, z))
+                    c.drawLine(a[0], a[1], b[0], b[1], cord)
+                }
+            }
+        }
+        for (g in list) {
+            val z0 = g.lv * fh
+            val base = tr(W(g.x, g.y, z0)); val top = tr(W(g.x, g.y, z0 + 0.6f))
+            val k = f / (dist + base[2])
+            if (top[0] < -40f || top[0] > w + 40f || top[1] < -40f || top[1] > h + 40f) continue
+            c.drawLine(base[0], base[1], top[0], top[1], paint(0xFFA1662F.toInt(), Paint.Style.STROKE, max(2.5f, 0.07f * k)).apply { strokeCap = Paint.Cap.ROUND })
+            c.drawCircle(top[0], top[1], max(3f, 0.06f * k), paint(orange))
+            val r = (0.2f * k).coerceIn(9f, 22f)
+            val cy = top[1] - r - 4f
+            val tp = paint(Color.WHITE).apply { textSize = r * (if (g.name.length > 2) 0.95f else 1.25f); textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+            val hw = max(r, tp.measureText(g.name) / 2 + 4f)
+            val rc = RectF(top[0] - hw, cy - r, top[0] + hw, cy + r)
+            c.drawRoundRect(rc, r, r, paint(orange))
+            c.drawRoundRect(rc, r, r, paint(Color.WHITE, Paint.Style.STROKE, 2f))
+            c.drawText(g.name, top[0], cy + tp.textSize * 0.35f, tp)
+        }
     }
 
     /**

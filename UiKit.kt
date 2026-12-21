@@ -71,7 +71,7 @@ class ToolDef(val tool: Tool, val ico: Ico, val cap: String)
 val TOOL_GROUPS: List<List<ToolDef>> = listOf(
     listOf(ToolDef(Tool.SELECT, Ico.SELECT, "Choisir"), ToolDef(Tool.MOVE, Ico.MOVE, "Déplacer"),
         ToolDef(Tool.PAN, Ico.PAN, "Vue"), ToolDef(Tool.ERASE, Ico.ERASE, "Gomme")),
-    listOf(ToolDef(Tool.DUPLICATE, Ico.COPY, "Dupliquer"), ToolDef(Tool.MEASURE, Ico.RULER, "Mètre"), ToolDef(Tool.TEXT, Ico.TEXT, "Texte")),
+    listOf(ToolDef(Tool.DUPLICATE, Ico.COPY, "Dupliquer"), ToolDef(Tool.TRANSFORM, Ico.TRANSFORM, "Transformer"), ToolDef(Tool.MEASURE, Ico.RULER, "Mètre"), ToolDef(Tool.TEXT, Ico.TEXT, "Texte"), ToolDef(Tool.PEG, Ico.PEG, "Piquet")),
     listOf(ToolDef(Tool.WALL, Ico.WALL, "Mur"), ToolDef(Tool.COLUMN, Ico.COLUMN, "Poteau"), ToolDef(Tool.SLAB, Ico.SLAB, "Dalle")),
     listOf(ToolDef(Tool.DOOR, Ico.DOOR, "Porte"), ToolDef(Tool.WINDOW, Ico.WINDOW, "Fenêtre")),
     listOf(ToolDef(Tool.STAIR, Ico.STAIR, "Escalier"), ToolDef(Tool.ENTRY, Ico.ENTRY, "Marches")),
@@ -88,7 +88,7 @@ fun ToolRail(tool: Tool, onPick: (Tool) -> Unit) {
         TOOL_GROUPS.forEachIndexed { gi, g ->
             if (gi > 0) Box(Modifier.padding(horizontal = 5.dp).width(1.dp).height(38.dp).background(Color(0xFFCFD8DC)))
             g.forEach { d ->
-                ToolBtn(d.ico, d.cap, tool == d.tool, Modifier.width(60.dp).padding(horizontal = 2.dp)) { onPick(d.tool) }
+                ToolBtn(d.ico, d.cap, tool == d.tool, Modifier.width(if (d.cap.length > 9) 72.dp else 60.dp).padding(horizontal = 2.dp)) { onPick(d.tool) }
             }
         }
     }

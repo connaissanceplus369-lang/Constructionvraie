@@ -8,9 +8,10 @@ import android.graphics.RectF
 
 /** Pictogrammes de l'application, dessinés en code (aucune image à ajouter). */
 enum class Ico {
-    SELECT, MOVE, PAN, ERASE, WALL, COLUMN, SLAB, DOOR, WINDOW, STAIR, ENTRY, SURFACE, DECO, TEXT,
+    SELECT, MOVE, PAN, ERASE, WALL, COLUMN, SLAB, DOOR, WINDOW, STAIR, ENTRY, SURFACE, DECO, TEXT, PEG,
     IMAGE, UNDO, TRASH, SAVE, EXPORT, FOLDER, PLAN2D, CUBE, FACADE, ROOF,
-    ZOOM_IN, ZOOM_OUT, FIT, PLUS, MINUS, CHECK, SCAN, FLIP, COPY, CLOSE, LEVELS, RULER, REDO, MORE, FULL, ARROW, CHEV
+    ZOOM_IN, ZOOM_OUT, FIT, PLUS, MINUS, CHECK, SCAN, FLIP, COPY, CLOSE, LEVELS, RULER, REDO, MORE, FULL, ARROW, CHEV,
+    EDIT, TRANSFORM
 }
 
 object Icons {
@@ -116,6 +117,11 @@ object Icons {
             Ico.TEXT -> {
                 line(5.5f, 6f, 18.5f, 6f); line(12f, 6f, 12f, 16.5f); line(8f, 20f, 16f, 20f)
             }
+            Ico.PEG -> {
+                // piquet planté en terre, avec son cordeau tendu
+                poly(true, false, 9f, 3.5f, 15f, 3.5f, 15f, 14.5f, 12f, 20.5f, 9f, 14.5f)
+                line(3f, 8.5f, 9f, 8.5f); line(15f, 8.5f, 21f, 8.5f)
+            }
             Ico.IMAGE -> {
                 rect(3f, 4f, 21f, 20f, true, 1.5f); circle(8.5f, 9f, 1.9f)
                 poly(false, false, 3.5f, 17f, 9f, 12f, 13f, 16f, 16f, 13f, 20.5f, 17.5f)
@@ -192,6 +198,16 @@ object Icons {
             Ico.LEVELS -> {
                 poly(true, true, 12f, 3f, 21f, 7.5f, 12f, 12f, 3f, 7.5f)
                 poly(false, false, 3f, 12f, 12f, 16.5f, 21f, 12f); poly(false, false, 3f, 16.5f, 12f, 21f, 21f, 16.5f)
+            }
+            Ico.EDIT -> {
+                poly(true, true, 4f, 20f, 5f, 15f, 16f, 4f, 20f, 8f, 9f, 19f)
+                line(13.5f, 6.5f, 17.5f, 10.5f); line(5f, 15f, 9f, 19f)
+            }
+            Ico.TRANSFORM -> {
+                // un carré qui tourne, avec sa flèche de rotation
+                poly(true, true, 12f, 8.5f, 17.5f, 14f, 12f, 19.5f, 6.5f, 14f)
+                curve(4f, 10f, 5f, 5.5f, 9f, 3f, 13f, 3.2f); curve(13f, 3.2f, 16.5f, 3.4f, 19f, 5.3f, 20f, 8f)
+                poly(false, false, 16.5f, 8f, 20f, 8f, 20.3f, 4.2f)
             }
             Ico.RULER -> {
                 poly(true, true, 3f, 15f, 15f, 3f, 21f, 9f, 9f, 21f)

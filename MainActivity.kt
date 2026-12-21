@@ -90,7 +90,12 @@ fun Root() {
     var project by remember { mutableStateOf<Project?>(null) }
     fun open(nm: String) {
         val pr = Store.load(ctx, nm)
-        Session.name = nm; Session.project = pr
+        val note = Store.note
+        if (note != null) {
+            Toast.makeText(ctx, note, Toast.LENGTH_LONG).show()
+            Store.save(ctx, nm, pr)       // le plan restauré est réécrit tout de suite : le fichier abîmé n'est plus utilisé
+        }
+        Session.opened(nm, pr)
         project = pr; name = nm
     }
     val p = project; val n = name
@@ -99,7 +104,7 @@ fun Root() {
     } else {
         App(p, n) {
             Store.save(ctx, n, p)
-            Session.name = null; Session.project = null
+            Session.closed()
             project = null; name = null
         }
     }
@@ -112,6 +117,9 @@ fun HomeScreen(onOpen: (String) -> Unit, onCreate: (String) -> Unit) {
     var showNew by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var toDelete by remember { mutableStateOf<String?>(null) }
+    var toRename by remember { mutableStateOf<String?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var renameErr by remember { mutableStateOf<String?>(null) }
     val fmt = remember { java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.getDefault()) }
     Column(Modifier.fillMaxSize().systemBarsPadding().padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -145,11 +153,21 @@ fun HomeScreen(onOpen: (String) -> Unit, onCreate: (String) -> Unit) {
                     else Box(Modifier.size(72.dp).background(Color.White, RoundedCornerShape(8.dp)))
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(nm, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(nm, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2)
                         Text(fmt.format(java.util.Date(ts)), fontSize = 12.sp, color = Color.Gray)
                     }
-                    Box(Modifier.size(46.dp).clip(CircleShape).clickable { toDelete = nm }, contentAlignment = Alignment.Center) {
-                        IconGlyph(Ico.TRASH, 26.dp, Color(0xFFD32F2F))
+                    Box(Modifier.size(40.dp).clip(CircleShape).clickable { renameText = nm; renameErr = null; toRename = nm }, contentAlignment = Alignment.Center) {
+                        IconGlyph(Ico.EDIT, 23.dp, Color(0xFF0D2A6B))
+                    }
+                    Box(Modifier.size(40.dp).clip(CircleShape).clickable {
+                        val c = Store.duplicate(ctx, nm)
+                        items = Store.list(ctx)
+                        Toast.makeText(ctx, if (c != null) "Copie créée : « $c »" else "La copie n'a pas pu être faite", Toast.LENGTH_LONG).show()
+                    }, contentAlignment = Alignment.Center) {
+                        IconGlyph(Ico.COPY, 23.dp, Color(0xFF0D2A6B))
+                    }
+                    Box(Modifier.size(40.dp).clip(CircleShape).clickable { toDelete = nm }, contentAlignment = Alignment.Center) {
+                        IconGlyph(Ico.TRASH, 23.dp, Color(0xFFD32F2F))
                     }
                 }
             }
@@ -162,6 +180,26 @@ fun HomeScreen(onOpen: (String) -> Unit, onCreate: (String) -> Unit) {
             text = { OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, placeholder = { Text("Ex : Maison Dupont") }) },
             confirmButton = { Button(onClick = { showNew = false; onCreate(newName) }, colors = btnColors(true)) { Text("Créer") } },
             dismissButton = { TextButton(onClick = { showNew = false }) { Text("Annuler") } }
+        )
+    }
+    toRename?.let { nm ->
+        AlertDialog(
+            onDismissRequest = { toRename = null },
+            title = { Text("Renommer le projet") },
+            text = {
+                Column {
+                    OutlinedTextField(value = renameText, onValueChange = { renameText = it; renameErr = null }, singleLine = true, label = { Text("Nouveau nom") })
+                    renameErr?.let { Text(it, fontSize = 12.sp, color = Color(0xFFD32F2F), modifier = Modifier.padding(top = 6.dp)) }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val r = Store.rename(ctx, nm, renameText)
+                    if (r == null) renameErr = if (Store.clean(renameText).isEmpty()) "Donnez un nom au projet." else "Ce nom est déjà utilisé par un autre projet."
+                    else { items = Store.list(ctx); toRename = null }
+                }, colors = btnColors(true)) { Text("Renommer") }
+            },
+            dismissButton = { TextButton(onClick = { toRename = null }) { Text("Annuler") } }
         )
     }
     toDelete?.let { nm ->
@@ -559,6 +597,60 @@ fun DuplicatePanel(p: Project) {
 }
 
 @Composable
+fun TransformPanel(p: Project) {
+    val ctx = LocalContext.current
+    var angle by remember { mutableStateOf("90") }
+    var dist by remember { mutableStateOf("1") }
+    var parts by remember { mutableStateOf("2") }
+    fun num(t: String, d: Float) = t.replace(',', '.').toFloatOrNull() ?: d
+    fun say(m: String) { Toast.makeText(ctx, m, Toast.LENGTH_SHORT).show() }
+    Text(
+        if (p.multi.isEmpty()) "Touchez les éléments à transformer (plusieurs possible), puis choisissez l'opération."
+        else "${p.multi.size} élément(s) choisi(s). Les portes et fenêtres suivent leur mur.",
+        fontSize = 13.sp
+    )
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("Tout choisir", false) { p.selectAll() }
+        Chip("Aucun", false) { p.toggleSel(null) }
+    }
+    Text("Rotation (autour du centre de ce qui est choisi)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Angle", fontSize = 12.sp); NumBox(angle) { angle = it }; Text("°", fontSize = 13.sp)
+        Chip("45°", false) { angle = "45" }
+        Chip("90°", false) { angle = "90" }
+        Chip("180°", false) { angle = "180" }
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("Tourner à gauche", true) { say(p.rotateSel(-num(angle, 90f))) }
+        Chip("Tourner à droite", true) { say(p.rotateSel(num(angle, 90f))) }
+    }
+    Text("Symétrie (comme dans un miroir)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("Gauche ↔ Droite", true) { say(p.mirrorSel(true)) }
+        Chip("Haut ↕ Bas", true) { say(p.mirrorSel(false)) }
+    }
+    Text("Décalage : copie parallèle des murs choisis", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Distance", fontSize = 12.sp); NumBox(dist) { dist = it }; Text("m", fontSize = 13.sp)
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("← Gauche", true) { say(p.offsetWalls(num(dist, 1f), -1, 0)) }
+        Chip("→ Droite", true) { say(p.offsetWalls(num(dist, 1f), 1, 0)) }
+        Chip("↑ Haut", true) { say(p.offsetWalls(num(dist, 1f), 0, -1)) }
+        Chip("↓ Bas", true) { say(p.offsetWalls(num(dist, 1f), 0, 1)) }
+    }
+    Text("Aligner les éléments choisis (au moins deux)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        AlignMode.values().forEach { m -> Chip(m.label, true) { say(p.alignSel(m)) } }
+    }
+    Text("Diviser un mur en parties égales", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Nombre de parties", fontSize = 12.sp); NumBox(parts) { parts = it }
+        Chip("Diviser", true) { say(p.divideWalls(num(parts, 2f).roundToInt())) }
+    }
+}
+
+@Composable
 fun MeasurePanel(p: Project) {
     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Chip("Mètre automatique", p.measureMode == 0) { p.measureMode = 0; p.clearMeasures() }
@@ -647,7 +739,7 @@ fun FormeRow(sel: Forme, options: List<Forme>, onPick: (Forme) -> Unit) {
 }
 
 /** Outils dont on peut choisir plusieurs éléments d'un coup (avec « Choisir » dans le panneau de l'outil). */
-private val PICKABLE = setOf(Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.COLUMN, Tool.DOOR, Tool.WINDOW, Tool.STAIR, Tool.ENTRY, Tool.DECO, Tool.TEXT)
+private val PICKABLE = setOf(Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.COLUMN, Tool.DOOR, Tool.WINDOW, Tool.STAIR, Tool.ENTRY, Tool.DECO, Tool.TEXT, Tool.PEG)
 
 /** Tout choisir / Aucun, et choisir d'un coup tous les murs, toutes les portes, toutes les fenêtres… du niveau. */
 @Composable
@@ -656,7 +748,7 @@ fun SelectionBar(p: Project, tool: Tool) {
     val n = p.countKind(kind)
     val kinds = listOf(
         Tool.WALL to "Murs", Tool.DOOR to "Portes", Tool.WINDOW to "Fenêtres", Tool.COLUMN to "Poteaux", Tool.SLAB to "Dalles",
-        Tool.SURFACE to "Gazon", Tool.DECO to "Objets", Tool.STAIR to "Escaliers", Tool.ENTRY to "Marches", Tool.TEXT to "Textes"
+        Tool.SURFACE to "Gazon", Tool.DECO to "Objets", Tool.STAIR to "Escaliers", Tool.ENTRY to "Marches", Tool.TEXT to "Textes", Tool.PEG to (if (p.pegMode == 1) "Axes" else "Piquets")
     )
     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Chip("Tout choisir ($n)", false) { p.selectKind(kind) }
@@ -741,7 +833,7 @@ fun PropsPanel(
     open: Boolean, onOpen: (Boolean) -> Unit, big: Boolean, onBig: (Boolean) -> Unit
 ) {
     val sel = p.sel
-    if (sel == null && tool !in PICKABLE && tool !in listOf(Tool.SELECT, Tool.MOVE, Tool.DUPLICATE, Tool.MEASURE)) return
+    if (sel == null && tool !in PICKABLE && tool !in listOf(Tool.SELECT, Tool.MOVE, Tool.DUPLICATE, Tool.TRANSFORM, Tool.MEASURE)) return
     val ctxP = LocalContext.current
     val screenH = LocalConfiguration.current.screenHeightDp
     val choosing = pickMode && tool in PICKABLE
@@ -752,6 +844,7 @@ fun PropsPanel(
     var title = ""; var hint = ""; var deletable = false
     when {
         tool == Tool.DUPLICATE -> { title = "Dupliquer"; hint = "Copier des éléments" }
+        tool == Tool.TRANSFORM -> { title = "Transformer"; hint = "Tourner, retourner, décaler, aligner ou diviser" }
         tool == Tool.MEASURE -> { title = "Mètre"; hint = "Mesurer sur le plan" }
         p.multi.size >= 2 -> { title = "${p.multi.size} éléments choisis" }
         sel is Sel.W -> { title = "Mur choisi"; deletable = true }
@@ -760,6 +853,8 @@ fun PropsPanel(
         sel is Sel.S -> { title = p.slabs.firstOrNull { it.id == sel.id }?.let { if (it.name != "Dalle") it.name + " choisie" else "Dalle choisie" } ?: "Surface choisie"; deletable = true }
         sel is Sel.D -> { title = "Objet choisi"; deletable = true }
         sel is Sel.L -> { title = "Texte choisi"; deletable = true }
+        sel is Sel.P -> { title = "Piquet " + (p.pegs.firstOrNull { it.id == sel.id }?.name ?: "") + " choisi"; deletable = true }
+        sel is Sel.X -> { title = "Axe " + (p.axes.firstOrNull { it.id == sel.id }?.name ?: "") + " choisi"; deletable = true }
         sel is Sel.T -> { title = if (p.stairs.firstOrNull { it.id == sel.id }?.kind?.entry == true) "Marches d'entrée choisies" else "Escalier choisi"; deletable = true }
         tool == Tool.SELECT -> { title = "Choisir"; hint = "Touchez des éléments pour les choisir (plusieurs possible). Retouchez-en un pour le retirer." }
         tool == Tool.MOVE -> { title = "Déplacer"; hint = "Faites glisser un élément. Si plusieurs sont choisis, touchez l'un d'eux : tous bougent ensemble. À deux doigts : zoom et déplacement de la vue." }
@@ -769,6 +864,8 @@ fun PropsPanel(
         tool == Tool.SURFACE -> { title = "Gazon, tapis, sols"; hint = "Choisissez la forme puis tracez" }
         tool == Tool.DECO -> { title = "Décoration"; hint = "Meubles, plantes, extérieur" }
         tool == Tool.TEXT -> { title = "Texte"; hint = "Touchez le plan pour écrire (Douche, Fenêtre, Salon…). Touchez un texte pour le choisir, retouchez-le pour le modifier." }
+        tool == Tool.PEG && p.pegMode == 1 -> { title = "Axes"; hint = "Touchez un mur pour tirer son axe (au centre du mur). Touchez deux points dans le vide pour tracer un axe libre. Touchez une bulle ou une ligne pour la choisir, retouchez-la pour la renommer. Touchez une cote pour changer l'intervalle : les murs suivent." }
+        tool == Tool.PEG -> { title = "Piquet"; hint = "Touchez l'extrémité d'un mur pour y planter un piquet (A, B, C…). Touchez un piquet pour le choisir, retouchez-le pour le renommer." }
         tool == Tool.COLUMN -> { title = "Poteaux"; hint = "Style des nouveaux poteaux" }
         tool == Tool.DOOR -> { title = "Portes"; hint = "Style des nouvelles portes" }
         tool == Tool.WINDOW -> { title = "Fenêtres"; hint = "Style des nouvelles fenêtres" }
@@ -783,7 +880,7 @@ fun PropsPanel(
     ) {
         Text(title, Modifier.weight(1f).clickable { onOpen(!open) }.padding(vertical = 6.dp), fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         if (deletable) {
-            MiniIcon(Ico.COPY, Color(0xFF0D2A6B)) { Toast.makeText(ctxP, p.duplicateSelection(0.5f, 0.5f), Toast.LENGTH_SHORT).show() }
+            if (sel !is Sel.X) MiniIcon(Ico.COPY, Color(0xFF0D2A6B)) { Toast.makeText(ctxP, p.duplicateSelection(0.5f, 0.5f), Toast.LENGTH_SHORT).show() }
             MiniIcon(Ico.TRASH, Color(0xFFD32F2F)) { p.deleteSel() }
         }
         if (open) {
@@ -802,6 +899,7 @@ fun PropsPanel(
                 Chip("Choisir", pickMode) { onPickMode(true) }
             }
         }
+        if (tool == Tool.PEG) PegModeRow(p)
         if (!choosing && (tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE)) AddSubRow(p)
         if (choosing || tool == Tool.SELECT || tool == Tool.MOVE) {
             SelectionBar(p, tool)
@@ -809,6 +907,7 @@ fun PropsPanel(
         }
         when {
             tool == Tool.DUPLICATE -> DuplicatePanel(p)
+            tool == Tool.TRANSFORM -> TransformPanel(p)
             tool == Tool.MEASURE -> MeasurePanel(p)
             p.multi.size >= 2 -> MultiPanel(p)
             sel is Sel.W -> p.walls.firstOrNull { it.id == sel.id }?.let { wl -> WallPanel(wl, p) { n -> p.updateWall(n) } }
@@ -821,7 +920,11 @@ fun PropsPanel(
                 TextPanel(tx, true, { n -> p.styleText(n) }) { p.textDialog = TextDlg(tx.id, tx.x, tx.y, tx.text) }
                 if (tool == Tool.TEXT && !choosing) MovePad(p)
             }
+            sel is Sel.P -> PegPanel(p, p.pegs.firstOrNull { it.id == sel.id }, tool == Tool.PEG && !choosing)
+            sel is Sel.X -> AxePanel(p, p.axes.firstOrNull { it.id == sel.id }, tool == Tool.PEG && !choosing)
             tool == Tool.SELECT || tool == Tool.MOVE || choosing -> {}
+            tool == Tool.PEG && p.pegMode == 1 -> AxePanel(p, null, false)
+            tool == Tool.PEG -> PegPanel(p, null, false)
             tool == Tool.WALL -> {
                 FormeRow(forme, Forme.values().toList(), onForme)
                 Chip("Équerre auto 90° : " + (if (p.squareOn) "oui" else "non"), p.squareOn) { p.squareOn = !p.squareOn }
@@ -976,6 +1079,313 @@ fun TextDialog(p: Project, dlg: TextDlg) {
     )
 }
 
+/**
+ * Piquetage : des piquets A, B, C… plantés à l'extrémité des murs pour aligner le bâtiment sur le terrain
+ * (cordeau tendu entre les piquets, diagonales pour vérifier l'équerre).
+ */
+@Composable
+fun PegPanel(p: Project, sel: Piquet?, showPad: Boolean) {
+    val ctx = LocalContext.current
+    val lst = p.pegList()
+    if (sel != null) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "Piquet " + sel.name + (if (sel.free) " · posé librement" else " · à l'extrémité d'un mur"),
+                Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1
+            )
+            Chip("Renommer", false) { p.pegDialog = PegDlg(sel.id, sel.name) }
+        }
+        if (showPad) MovePad(p)
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("Piquer tous les angles", false) {
+            val n = p.pegAllCorners()
+            val msg = when {
+                n > 0 -> if (n == 1) "1 piquet planté" else "$n piquets plantés"
+                p.walls.none { it.lv == p.level } -> "Dessinez d'abord les murs du bâtiment"
+                else -> "Tous les angles ont déjà leur piquet"
+            }
+            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+        }
+        if (lst.isNotEmpty()) Chip("Retirer tous les piquets (${lst.size})", false) {
+            val n = p.clearPegs()
+            Toast.makeText(ctx, if (n == 1) "1 piquet retiré" else "$n piquets retirés", Toast.LENGTH_SHORT).show()
+        }
+    }
+    Text("Position du piquet", fontSize = 12.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("Axe du mur", !p.pegOuter) { p.choosePegOuter(false) }
+        Chip("Angle extérieur", p.pegOuter) { p.choosePegOuter(true) }
+    }
+    Text("Affichage sur le plan", fontSize = 12.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("Cordeau et distances : " + (if (p.pegLines) "oui" else "non"), p.pegLines) { p.pegLines = !p.pegLines }
+        Chip("Diagonales : " + (if (p.pegDiag) "oui" else "non"), p.pegDiag) { p.pegDiag = !p.pegDiag }
+    }
+    if (lst.size >= 2) {
+        Spacer(Modifier.height(4.dp))
+        Text("Fiche de piquetage", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        p.pegSegments().forEach { sg ->
+            Row(Modifier.fillMaxWidth()) {
+                Text(sg.a.name + " → " + sg.b.name, Modifier.weight(1f), fontSize = 13.sp)
+                Text("%.2f m".format(sg.len), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        p.pegDiagonals().forEach { sg ->
+            Row(Modifier.fillMaxWidth()) {
+                Text("Diagonale " + sg.a.name + " → " + sg.b.name, Modifier.weight(1f), fontSize = 13.sp, color = Color(0xFF6A1B9A))
+                Text("%.2f m".format(sg.len), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF6A1B9A))
+            }
+        }
+        if (lst.size >= 3) {
+            val ang = lst.indices.mapNotNull { i -> p.pegAngle(i)?.let { lst[i].name + " " + "%.1f".format(it) + "°" } }
+            if (ang.isNotEmpty()) Text("Angles : " + ang.joinToString(" · "), fontSize = 12.sp, color = Color(0xFF455A64))
+        }
+        val rep = p.pegSquareReport()
+        if (rep != null) {
+            val ok = rep.startsWith("Les deux diagonales")
+            Text(
+                rep, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (ok) Color(0xFF2E7D32) else Color(0xFFE65100),
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(8.dp))
+                    .background(if (ok) Color(0xFFE8F5E9) else Color(0xFFFFF3E0)).padding(8.dp)
+            )
+        } else if (lst.size != 4) {
+            Text("Pour vérifier l'équerre, plantez 4 piquets : les deux diagonales doivent être égales.", fontSize = 12.sp, color = Color(0xFF455A64))
+        }
+    }
+}
+
+/** Fenêtre pour donner un nom à un piquet (une lettre, ou un mot court comme « Façade »). */
+@Composable
+fun PegDialog(p: Project, dlg: PegDlg) {
+    var name by remember(dlg) { mutableStateOf(dlg.initial) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(dlg) { try { focus.requestFocus() } catch (e: Exception) { } }
+    AlertDialog(
+        onDismissRequest = { p.pegDialog = null },
+        title = { Text("Nom du piquet") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it.take(6) }, modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    minLines = 1, maxLines = 1, label = { Text("Lettre ou nom court") }, placeholder = { Text("Ex. : A") }
+                )
+                Spacer(Modifier.height(6.dp))
+                Text("6 caractères au maximum.", fontSize = 12.sp, color = Color(0xFF455A64))
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val d = p.pegDialog
+                p.pegDialog = null
+                if (d != null) p.renamePeg(d.id, name)
+            }) { Text("Valider") }
+        },
+        dismissButton = { TextButton(onClick = { p.pegDialog = null }) { Text("Annuler") } }
+    )
+}
+
+/** Épaisseur ou demi-épaisseur en centimètres, sans décimale inutile (20, 7,5). */
+private fun cmTxt(m: Float): String {
+    val v = (m * 1000f).roundToInt() / 10f
+    return if (v == v.roundToInt().toFloat()) v.roundToInt().toString() else "%.1f".format(v)
+}
+
+/** Mesure en mètres pour une zone de saisie : deux décimales, sans zéros inutiles (4,5 ; 3,85). */
+private fun mTxt(m: Float): String = "%.2f".format(m).trimEnd('0').trimEnd('.', ',')
+
+/** Dans l'outil Piquet : choisir entre les piquets (aux extrémités des murs) et les axes (lignes A–A au centre des murs). */
+@Composable
+fun PegModeRow(p: Project) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Repères", fontSize = 12.sp)
+        Chip("Piquets", p.pegMode == 0) { p.choosePegMode(0) }
+        Chip("Axes", p.pegMode == 1) { p.choosePegMode(1) }
+    }
+}
+
+/**
+ * Axes de construction, comme dans ArchiCAD : une ligne passe au centre du mur (épaisseur ÷ 2), avec la même lettre aux deux bouts.
+ * L'intervalle entre deux axes se calcule tout seul ; on le change et les murs suivent.
+ */
+@Composable
+fun AxePanel(p: Project, sel: Axe?, showPad: Boolean) {
+    val ctx = LocalContext.current
+    if (sel != null) {
+        val t = p.axeThickness(sel)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "Axe " + sel.name + " · %.2f m".format(hypot(sel.x2 - sel.x1, sel.y2 - sel.y1)),
+                Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1
+            )
+            Chip("Renommer", false) { p.axeDialog = AxeDlg(sel.id, sel.name) }
+        }
+        Text(
+            if (t > 0f) "Mur de " + cmTxt(t) + " cm : l'axe passe au milieu, à " + cmTxt(t / 2) + " cm de chaque face."
+            else "Aucun mur sur cet axe : c'est un axe libre.",
+            fontSize = 12.sp, color = Color(0xFF455A64)
+        )
+        if (showPad) {
+            MovePad(p)
+            Text("Les flèches glissent l'axe et les murs suivent.", fontSize = 12.sp, color = Color(0xFF455A64))
+        }
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("Axer tous les murs", false) {
+            val n = p.axeAllWalls()
+            val msg = when {
+                n > 0 -> if (n == 1) "1 axe tiré" else "$n axes tirés"
+                p.walls.none { it.lv == p.level } -> "Dessinez d'abord les murs du bâtiment"
+                else -> "Tous les murs ont déjà leur axe"
+            }
+            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+        }
+        if (p.axes.isNotEmpty()) Chip("Retirer tous les axes (${p.axes.size})", false) {
+            val n = p.clearAxes()
+            Toast.makeText(ctx, if (n == 1) "1 axe retiré" else "$n axes retirés", Toast.LENGTH_SHORT).show()
+        }
+    }
+    Text("Noms des axes", fontSize = 12.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("Lettres (A, B…)", p.axeNames == 0) { p.chooseAxeNames(0) }
+        Chip("Chiffres (1, 2…)", p.axeNames == 1) { p.chooseAxeNames(1) }
+        Chip("Lettres et chiffres", p.axeNames == 2) { p.chooseAxeNames(2) }
+    }
+    Text("Affichage et modification", fontSize = 12.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("Cotes entre axes : " + (if (p.axeDims) "oui" else "non"), p.axeDims) { p.axeDims = !p.axeDims }
+        Chip("Tout ce qui est après suit : " + (if (p.axeFollow) "oui" else "non"), p.axeFollow) { p.axeFollow = !p.axeFollow }
+    }
+    Text(
+        if (p.axeFollow) "Quand vous changez un intervalle, l'axe, ses murs et tout ce qui se trouve après glissent ensemble, sur tous les niveaux."
+        else "Quand vous changez un intervalle, seuls les murs posés sur l'axe glissent ; les murs qui le croisent s'allongent ou se raccourcissent.",
+        fontSize = 12.sp, color = Color(0xFF455A64)
+    )
+    val gaps = p.axeGaps()
+    if (gaps.isNotEmpty()) {
+        Spacer(Modifier.height(4.dp))
+        Text("Intervalles entre axes", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        gaps.forEach { g ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(g.a.name + " → " + g.b.name, Modifier.weight(1f), fontSize = 13.sp)
+                Text("%.2f m".format(g.d), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF00695C))
+                Chip("Modifier", false) { p.gapDialog = GapDlg(g.a.id, g.b.id) }
+            }
+            if (g.ta > 0f || g.tb > 0f) {
+                Text(
+                    "Entre faces intérieures %.2f m · Hors tout %.2f m".format(g.inner, g.outer) +
+                        " (murs de " + cmTxt(g.ta) + " et " + cmTxt(g.tb) + " cm)",
+                    fontSize = 11.sp, color = Color(0xFF607D8B)
+                )
+            }
+        }
+        Text(
+            "L'intervalle se mesure d'axe en axe, au centre des murs : un mur de 15 cm compte 7,5 cm de chaque côté de l'axe, un mur de 20 cm compte 10 cm. Touchez une cote sur le plan pour la changer.",
+            fontSize = 12.sp, color = Color(0xFF455A64)
+        )
+    } else if (p.axes.isNotEmpty()) {
+        Text("Tirez au moins deux axes parallèles pour voir l'intervalle qui les sépare.", fontSize = 12.sp, color = Color(0xFF455A64))
+    }
+}
+
+/** Fenêtre pour donner un nom à un axe (une lettre, un chiffre ou un nom court, 4 caractères au maximum). */
+@Composable
+fun AxeDialog(p: Project, dlg: AxeDlg) {
+    var name by remember(dlg) { mutableStateOf(dlg.initial) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(dlg) { try { focus.requestFocus() } catch (e: Exception) { } }
+    AlertDialog(
+        onDismissRequest = { p.axeDialog = null },
+        title = { Text("Nom de l'axe") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it.take(4) }, modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    minLines = 1, maxLines = 1, label = { Text("Lettre ou chiffre") }, placeholder = { Text("Ex. : A") }
+                )
+                Spacer(Modifier.height(6.dp))
+                Text("4 caractères au maximum. La même lettre s'affiche aux deux bouts de l'axe.", fontSize = 12.sp, color = Color(0xFF455A64))
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val d = p.axeDialog
+                p.axeDialog = null
+                if (d != null) p.renameAxe(d.id, name)
+            }) { Text("Valider") }
+        },
+        dismissButton = { TextButton(onClick = { p.axeDialog = null }) { Text("Annuler") } }
+    )
+}
+
+/**
+ * Fenêtre « Intervalle entre deux axes » : la mesure détectée est proposée, on la change et les murs suivent.
+ * Trois façons de mesurer : d'axe en axe, entre les faces intérieures des murs, ou hors tout.
+ */
+@Composable
+fun GapDialog(p: Project, dlg: GapDlg) {
+    val ctx = LocalContext.current
+    val g = p.axeGaps().firstOrNull { it.a.id == dlg.aId && it.b.id == dlg.bId }
+    if (g == null) {
+        LaunchedEffect(dlg) { p.gapDialog = null }
+        return
+    }
+    var basis by remember(dlg) { mutableIntStateOf(0) }
+    var txt by remember(dlg) { mutableStateOf(mTxt(g.d)) }
+    val shown = when (basis) { 1 -> g.inner; 2 -> g.outer; else -> g.d }
+    fun pick(b: Int) { basis = b; txt = mTxt(when (b) { 1 -> g.inner; 2 -> g.outer; else -> g.d }) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(dlg) { try { focus.requestFocus() } catch (e: Exception) { } }
+    AlertDialog(
+        onDismissRequest = { p.gapDialog = null },
+        title = { Text("Intervalle " + g.a.name + " – " + g.b.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Mesure détectée : %.2f m d'axe en axe.".format(g.d), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                if (g.ta > 0f || g.tb > 0f) {
+                    Text(
+                        "Murs de " + cmTxt(g.ta) + " cm et " + cmTxt(g.tb) + " cm : l'axe est à " + cmTxt(g.ta / 2) + " et " + cmTxt(g.tb / 2) +
+                            " cm de la face. Entre faces intérieures %.2f m · hors tout %.2f m.".format(g.inner, g.outer),
+                        fontSize = 12.sp, color = Color(0xFF455A64)
+                    )
+                }
+                Text("Mesurer", fontSize = 12.sp)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Chip("Axe à axe", basis == 0) { pick(0) }
+                    Chip("Entre faces", basis == 1) { pick(1) }
+                    Chip("Hors tout", basis == 2) { pick(2) }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BasicTextField(
+                        value = txt, onValueChange = { txt = it }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        textStyle = TextStyle(fontSize = 18.sp, color = Color.Black, fontWeight = FontWeight.Bold),
+                        modifier = Modifier.width(110.dp).border(1.dp, Color.Gray, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 10.dp).focusRequester(focus)
+                    )
+                    Text("m", fontSize = 16.sp)
+                    Text("(actuel : %.2f)".format(shown), fontSize = 12.sp, color = Color(0xFF607D8B))
+                }
+                Chip("Tout ce qui est après suit : " + (if (p.axeFollow) "oui" else "non"), p.axeFollow) { p.axeFollow = !p.axeFollow }
+                Text("Les murs sur l'axe " + g.b.name + " et tout ce qui est au-delà glissent pour respecter la nouvelle mesure.", fontSize = 12.sp, color = Color(0xFF455A64))
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val v = txt.replace(',', '.').toFloatOrNull()
+                if (v == null || v <= 0f) {
+                    Toast.makeText(ctx, "Entrez une mesure en mètres, par exemple 4,50", Toast.LENGTH_SHORT).show()
+                } else {
+                    val msg = p.setAxeGap(dlg.aId, dlg.bId, v, basis)
+                    Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+                    if (!msg.contains("impossible")) p.gapDialog = null
+                }
+            }) { Text("Valider") }
+        },
+        dismissButton = { TextButton(onClick = { p.gapDialog = null }) { Text("Annuler") } }
+    )
+}
+
 @Composable
 fun StairPanel(st: Stair, onChange: (Stair) -> Unit) {
     val spiral = st.kind == StairKind.SPIRAL
@@ -1064,6 +1474,7 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
     var panelOpen by remember { mutableStateOf(false) }     // panneau de réglages du plan : fermé au départ
     var panelBig by remember { mutableStateOf(false) }
     var texts3d by remember { mutableStateOf(true) }        // textes écrits sur le plan, visibles en 3D
+    var pegs3d by remember { mutableStateOf(true) }         // piquets de piquetage, visibles en 3D
     var dims3d by remember { mutableIntStateOf(0) }         // mesures en 3D : 0 aucune, 1 principales, 2 avec le détail des murs
     var set3d by remember { mutableStateOf(false) }
     var roofOpen by remember { mutableStateOf(true) }
@@ -1076,6 +1487,10 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
         Toast.makeText(ctx, if (ok) "Enregistré : $dest" else "Échec de l'enregistrement", Toast.LENGTH_LONG).show()
 
     BackHandler(enabled = true) { if (full) full = false else if (tab != 0) tab = 0 else onHome() }
+    // enregistrement régulier : toutes les 45 secondes, si le plan a changé (le travail n'est jamais perdu, même si le téléphone s'éteint)
+    LaunchedEffect(projName) {
+        while (true) { kotlinx.coroutines.delay(45_000L); Session.autosave(ctx) }
+    }
     val hide = full && tab == 0
 
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
@@ -1113,7 +1528,7 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                             menu = false; toast(Export.savePdf(ctx, project, yaw, pitch, zoom, projName, true), docDir)
                         })
                         DropdownMenuItem(text = { Text("Vue 3D (image)") }, onClick = {
-                            menu = false; toast(Export.savePng(ctx, Export.view3dBitmap(project, yaw, pitch, zoom, dims3d, texts3d), "vue3d", projName), imgDir)
+                            menu = false; toast(Export.savePng(ctx, Export.view3dBitmap(project, yaw, pitch, zoom, dims3d, texts3d, pegs3d), "vue3d", projName), imgDir)
                         })
                         DropdownMenuItem(text = { Text("4 façades (images)") }, onClick = {
                             menu = false
@@ -1163,7 +1578,7 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
             when (tab) {
                 0 -> PlanEditor(project, tool, forme, pickMode, full) { full = !full }
                 1 -> Box(Modifier.fillMaxSize()) {
-                    Scene(project, yaw, pitch, zoom, false, Modifier.fillMaxSize(), orbit, dims3d, texts3d)
+                    Scene(project, yaw, pitch, zoom, false, Modifier.fillMaxSize(), orbit, dims3d, texts3d, pegs3d)
                     Column(Modifier.align(Alignment.TopStart).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             FloatChip(Ico.RULER, "Mesures", dims3d > 0) { dims3d = if (dims3d == 0) 1 else 0 }
@@ -1171,6 +1586,10 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                             FloatChip(Ico.CUBE, "Réglages", set3d) { set3d = !set3d }
                         }
                         if (project.texts.any { it.show != 1 }) FloatChip(Ico.TEXT, "Textes", texts3d) { texts3d = !texts3d }
+                        if (project.pegs.isNotEmpty() || project.axes.isNotEmpty()) {
+                            val lab = if (project.axes.isEmpty()) "Piquets" else if (project.pegs.isEmpty()) "Axes" else "Piquets et axes"
+                            FloatChip(Ico.PEG, lab, pegs3d) { pegs3d = !pegs3d }
+                        }
                         if (set3d) {
                             Column(Modifier.widthIn(max = 340.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xF5FFFFFF)).padding(10.dp)) {
                                 Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1221,18 +1640,21 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
             ToolRail(tool) { t ->
                 tool = t
                 pickMode = false
-                if (t != Tool.SELECT && t != Tool.MOVE && t != Tool.DUPLICATE) project.sel = null
+                if (t != Tool.SELECT && t != Tool.MOVE && t != Tool.DUPLICATE && t != Tool.TRANSFORM) project.sel = null
                 if (t != Tool.MEASURE) project.clearMeasures()
             }
         }
     }
     project.textDialog?.let { TextDialog(project, it) }
+    project.pegDialog?.let { PegDialog(project, it) }
+    project.axeDialog?.let { AxeDialog(project, it) }
+    project.gapDialog?.let { GapDialog(project, it) }
 }
 
 @Composable
-fun Scene(p: Project, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, modifier: Modifier, onGesture: (Offset, Float) -> Unit = { _, _ -> }, dims: Int = 0, texts: Boolean = true) {
+fun Scene(p: Project, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, modifier: Modifier, onGesture: (Offset, Float) -> Unit = { _, _ -> }, dims: Int = 0, texts: Boolean = true, pegs: Boolean = true) {
     Canvas(modifier.clipToBounds().pointerInput(Unit) { detectTransformGestures { _, pan, z, _ -> onGesture(pan, z) } }) {
-        drawIntoCanvas { Render.view3d(it.nativeCanvas, p, size.width, size.height, yaw, pitch, zoom, ortho, dims, texts) }
+        drawIntoCanvas { Render.view3d(it.nativeCanvas, p, size.width, size.height, yaw, pitch, zoom, ortho, dims, texts, pegs) }
     }
 }
 
@@ -1247,6 +1669,8 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
     var moving by remember { mutableStateOf(false) }
     var square by remember { mutableStateOf(false) }
     var vs by remember { mutableStateOf(IntSize.Zero) }
+    // un axe commencé (premier point posé) s'abandonne quand on change d'outil
+    LaunchedEffect(tool) { if (tool != Tool.PEG) p.axePending = null }
     fun toW(o: Offset) = Offset((o.x - off.x) / scale, (o.y - off.y) / scale)
     fun zoomBy(f: Float) {
         val c = Offset(vs.width / 2f, vs.height / 2f)
@@ -1293,7 +1717,8 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                     }
                     selecting -> detectTapGestures { o ->
                         val w = toW(o)
-                        p.toggleSel(p.pick(w.x, w.y, only = tool))
+                        if (tool == Tool.PEG && p.pegMode == 1) p.toggleSel(p.axeSelAt(w.x, w.y, scale / (minOf(vs.width, vs.height).coerceAtLeast(1) / 900f)))
+                        else p.toggleSel(p.pick(w.x, w.y, only = tool))
                     }
                     tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE -> detectDragGestures(
                         onDragStart = { o ->
@@ -1353,11 +1778,15 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                     else -> detectTapGestures { o ->
                         val w = toW(o)
                         when (tool) {
-                            Tool.SELECT, Tool.DUPLICATE -> p.toggleSel(p.pick(w.x, w.y))
+                            Tool.SELECT, Tool.DUPLICATE, Tool.TRANSFORM -> p.toggleSel(p.pick(w.x, w.y))
                             Tool.MEASURE -> p.measureTap(w.x, w.y)
                             Tool.COLUMN -> p.addColumn(w.x, w.y)
                             Tool.DECO -> p.addDeco(w.x, w.y)
                             Tool.TEXT -> p.textTap(w.x, w.y)
+                            Tool.PEG -> if (p.pegMode == 1) {
+                                p.axeTap(w.x, w.y, maxOf(0.3f, 26.dp.toPx() / scale), scale / (minOf(vs.width, vs.height).coerceAtLeast(1) / 900f))
+                                    ?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
+                            } else p.pegTap(w.x, w.y, maxOf(0.3f, 26.dp.toPx() / scale))
                             Tool.DOOR -> if (!p.addOpening(w.x, w.y, OType.DOOR)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
                             Tool.WINDOW -> if (!p.addOpening(w.x, w.y, OType.WINDOW)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
                             Tool.STAIR -> p.addStair(w.x, w.y, false)
@@ -1390,6 +1819,19 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                     is Sel.L -> p.texts.firstOrNull { it.id == ss.id }?.let { tx ->
                         val one = tx.text.replace('\n', ' ')
                         (if (one.length > 18) one.take(17) + "…" else one) + " · " + (tx.size * 100).roundToInt() + " cm"
+                    }
+                    is Sel.P -> {
+                        val l = p.pegList(); val i = l.indexOfFirst { it.id == ss.id }
+                        if (i < 0) null else {
+                            val g = l[i]; val parts = ArrayList<String>()
+                            if (l.size >= 2) { val n2 = l[(i + 1) % l.size]; parts.add("vers " + n2.name + " %.2f m".format(hypot(n2.x - g.x, n2.y - g.y))) }
+                            if (l.size >= 3) { val pv = l[(i + l.size - 1) % l.size]; parts.add("vers " + pv.name + " %.2f m".format(hypot(pv.x - g.x, pv.y - g.y))) }
+                            "Piquet " + g.name + (if (parts.isEmpty()) "" else " · " + parts.joinToString(" · "))
+                        }
+                    }
+                    is Sel.X -> p.axes.firstOrNull { it.id == ss.id }?.let { a ->
+                        val t = p.axeThickness(a)
+                        "Axe " + a.name + " · %.2f m".format(hypot(a.x2 - a.x1, a.y2 - a.y1)) + (if (t > 0f) " · mur de " + cmTxt(t) + " cm" else " · axe libre")
                     }
                     is Sel.T -> p.stairs.firstOrNull { it.id == ss.id }?.let { st ->
                         if (st.kind.entry) "%s · %d marches · Palier %.2f m".format(st.kind.label, st.steps, st.landing)

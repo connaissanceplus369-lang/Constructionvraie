@@ -7,15 +7,35 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.net.Uri
+import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 
-/** Projet actuellement ouvert (pour l'enregistrement automatique quand l'application passe en arrière-plan). */
+/** Projet actuellement ouvert (enregistrement automatique : régulier, et quand l'application passe en arrière-plan). */
 object Session {
     var name: String? = null
     var project: Project? = null
+    private var lastHash = 0
+
+    /** À appeler à l'ouverture d'un projet : ce qui est déjà sur le disque n'a pas besoin d'être réécrit. */
+    fun opened(nm: String, p: Project) { name = nm; project = p; lastHash = p.toJson().hashCode() }
+    fun closed() { name = null; project = null; lastHash = 0 }
+
+    /** Enregistrement complet (plan + aperçu) : à la sortie de l'application ou du projet. */
     fun saveNow(ctx: Context) {
         val n = name; val p = project
-        if (n != null && p != null) Store.save(ctx, n, p)
+        if (n != null && p != null) { Store.save(ctx, n, p); lastHash = p.toJson().hashCode() }
+    }
+
+    /** Enregistrement régulier et discret : seulement si le plan a changé depuis le dernier enregistrement. */
+    fun autosave(ctx: Context): Boolean {
+        val n = name; val p = project ?: return false
+        if (n == null) return false
+        val h = p.toJson().hashCode()
+        if (h == lastHash) return false
+        Store.save(ctx, n, p, withThumb = false)
+        lastHash = h
+        return true
     }
 }
 
@@ -48,19 +68,101 @@ object Store {
         return name
     }
 
-    fun save(ctx: Context, name: String, p: Project) {
+    /** Message à montrer à la personne après l'ouverture d'un projet (null = tout s'est bien passé). */
+    var note: String? = null
+
+    private const val SAFE_DELAY = 2 * 60 * 1000L     // la copie de secours est renouvelée au plus toutes les 2 minutes
+
+    private fun lisible(txt: String): Boolean = try { JSONObject(txt); true } catch (e: Exception) { false }
+
+    /** Écriture « tout ou rien » : le plan est écrit dans un fichier voisin, puis mis à la place de l'ancien d'un seul coup.
+     *  Si le téléphone s'éteint en plein enregistrement, l'ancien plan reste intact. */
+    private fun ecrireSur(f: File, txt: String) {
+        val tmp = File(f.parentFile, f.name + ".tmp")
+        FileOutputStream(tmp).use { os ->
+            os.write(txt.toByteArray(Charsets.UTF_8)); os.flush()
+            try { os.fd.sync() } catch (e: Exception) { }
+        }
+        if (!tmp.renameTo(f)) { f.delete(); if (!tmp.renameTo(f)) { f.writeText(txt); tmp.delete() } }
+    }
+
+    /** Garde l'ancienne version du plan comme copie de secours, mais seulement si elle est lisible. */
+    private fun garderCopie(d: File) {
+        val f = File(d, "plan.json"); val b = File(d, "plan.bak")
+        if (!f.exists()) return
+        if (b.exists() && System.currentTimeMillis() - b.lastModified() < SAFE_DELAY) return
+        try {
+            val old = f.readText()
+            if (lisible(old)) ecrireSur(b, old)
+        } catch (e: Exception) { }
+    }
+
+    fun save(ctx: Context, name: String, p: Project, withThumb: Boolean = true) {
         val d = dir(ctx, name); d.mkdirs()
-        File(d, "plan.json").writeText(p.toJson())
+        val txt = p.toJson()
+        garderCopie(d)
+        ecrireSur(File(d, "plan.json"), txt)
+        if (!withThumb) return
         try {
             File(d, "plan2d.png").outputStream().use { Export.planBitmap(p).compress(Bitmap.CompressFormat.PNG, 90, it) }
         } catch (e: Exception) { }
     }
 
+    private fun lire(f: File): Project? {
+        if (!f.exists()) return null
+        return try { val p = Project(); p.fromJson(f.readText()); p } catch (e: Exception) { null }
+    }
+
+    /** Garde un exemplaire du fichier abîmé pour qu'il ne soit jamais écrasé par un plan vide. */
+    private fun garderAbime(d: File) {
+        val f = File(d, "plan.json")
+        if (!f.exists() || f.length() == 0L) return
+        var n = 1
+        var dest = File(d, "plan_abime.json")
+        while (dest.exists()) { n++; dest = File(d, "plan_abime_$n.json") }
+        try { f.copyTo(dest) } catch (e: Exception) { }
+    }
+
     fun load(ctx: Context, name: String): Project {
-        val p = Project()
-        val f = File(dir(ctx, name), "plan.json")
-        if (f.exists()) { try { p.fromJson(f.readText()) } catch (e: Exception) { } }
-        return p
+        note = null
+        val d = dir(ctx, name)
+        File(d, "plan.json.tmp").delete()
+        val f = File(d, "plan.json"); val b = File(d, "plan.bak")
+        if (!f.exists() && !b.exists()) return Project()
+        lire(f)?.let { return it }
+        // le plan est illisible : on essaie la copie de secours
+        val back = lire(b)
+        garderAbime(d)
+        if (back != null) {
+            note = "Le plan n'a pas pu être relu : la dernière copie de secours a été restaurée."
+            return back
+        }
+        note = "Le plan n'a pas pu être relu. Le fichier a été conservé dans le dossier du projet."
+        return Project()
+    }
+
+    /** Renomme un projet. Retourne le nouveau nom, ou null si le nom est vide ou déjà pris. */
+    fun rename(ctx: Context, old: String, raw: String): String? {
+        val nn = clean(raw)
+        if (nn.isEmpty()) return null
+        if (nn == old) return old
+        val dest = dir(ctx, nn)
+        if (dest.exists()) return null
+        return if (dir(ctx, old).renameTo(dest)) nn else null
+    }
+
+    /** Fait une copie complète d'un projet (plan, aperçu, images) sous le nom « X (copie) ». Retourne le nom de la copie, ou null. */
+    fun duplicate(ctx: Context, name: String): String? {
+        val src = dir(ctx, name)
+        if (!src.exists()) return null
+        val base = clean(name).take(30) + " (copie"
+        var nn = "$base)"; var i = 2
+        while (dir(ctx, nn).exists()) { nn = "$base $i)"; i++ }
+        return try {
+            src.copyRecursively(dir(ctx, nn), overwrite = false)
+            File(dir(ctx, nn), "plan.json").setLastModified(System.currentTimeMillis())
+            nn
+        } catch (e: Exception) { dir(ctx, nn).deleteRecursively(); null }
     }
 
     fun delete(ctx: Context, name: String) { dir(ctx, name).deleteRecursively() }

@@ -34,7 +34,14 @@ object Export {
 
     fun planBitmap(p: Project, level: Int = p.level, named: Boolean = false) =
         bmp({ c, w, h -> drawLevel(p, level, c, w, h) }, if (named) "Plan 2D – " + levelName(level) else "Plan 2D")
-    fun view3dBitmap(p: Project, yaw: Float, pitch: Float, zoom: Float, dims: Int = 0, texts: Boolean = true) = bmp({ c, w, h -> Render.view3d(c, p, w, h, yaw, pitch, zoom, false, dims, texts) }, "Vue 3D")
+    /** Page « Piquetage » d'un niveau : plan avec les piquets et fiche des distances à reporter sur le terrain. */
+    private fun drawPegSheet(p: Project, k: Int, c: Canvas, w: Float, h: Float) {
+        val old = p.level
+        p.level = k
+        try { Render.pegSheet(c, p, w, h) } finally { p.level = old }
+    }
+
+    fun view3dBitmap(p: Project, yaw: Float, pitch: Float, zoom: Float, dims: Int = 0, texts: Boolean = true, pegs: Boolean = true) = bmp({ c, w, h -> Render.view3d(c, p, w, h, yaw, pitch, zoom, false, dims, texts, pegs) }, "Vue 3D")
     fun facadeBitmap(p: Project, name: String, yaw: Float) = bmp({ c, w, h -> Render.view3d(c, p, w, h, yaw, 0f, 1f, true) }, "Façade $name")
 
     fun savePng(ctx: Context, b: Bitmap, name: String, folder: String): Boolean {
@@ -53,6 +60,9 @@ object Export {
         val pages = mutableListOf<Pair<String, (Canvas, Float, Float) -> Unit>>()
         val lvs = usedLevels(p)
         for (k in lvs) pages += (if (lvs.size > 1) "Plan 2D – " + levelName(k) else "Plan 2D") to { c: Canvas, w: Float, h: Float -> drawLevel(p, k, c, w, h) }
+        // une page « Piquetage » par niveau qui a des piquets ; les axes (valables pour tout le bâtiment) en ont une seule s'il n'y a aucun piquet
+        val pegLevels = lvs.filter { k -> p.pegs.any { it.lv == k } }.ifEmpty { if (p.axes.isNotEmpty()) listOf(lvs.first()) else emptyList() }
+        for (k in pegLevels) pages += ("Piquetage" + (if (pegLevels.size > 1) " – " + levelName(k) else "")) to { c: Canvas, w: Float, h: Float -> drawPegSheet(p, k, c, w, h) }
         if (!only2D) pages += "Vue 3D" to { c: Canvas, w: Float, h: Float -> Render.view3d(c, p, w, h, yaw, pitch, zoom, false) }
         if (!only2D) for ((n, a) in FACADES) pages += "Façade $n" to { c: Canvas, w: Float, h: Float -> Render.view3d(c, p, w, h, a, 0f, 1f, true) }
         val doc = PdfDocument()
