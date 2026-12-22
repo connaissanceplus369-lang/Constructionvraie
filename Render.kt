@@ -803,6 +803,99 @@ object Render {
             uv = floatArrayOf(ua[0], ut[0], ua[1], ut[1], ua[2], ut[2], ua[3], ut[3]), tint = tint, late = late)
     }
 
+    // ------------------------------------------------------------------ rendu réaliste (lumière, ombres, sol, horizon)
+    /** Vrai : la 3D est éclairée par le soleil (ombres portées, herbe, horizon). Faux : l'ancien rendu simple. */
+    var realistic = true
+
+    private const val SUN_X = 0.42f
+    private const val SUN_Y = -0.52f
+    private const val SUN_Z = 0.74f
+    private const val SKY_TOP = 0xFF5B9BD5.toInt()
+    private const val SKY_HORIZON = 0xFFD9E7F0.toInt()
+    /** herbe très lointaine, vue à travers la brume */
+    private const val FOG_GROUND = 0xFFC4D9C6.toInt()
+
+    /**
+     * Lumière reçue par une face (multiplicateurs rouge, vert, bleu), pour une normale unitaire tournée vers la caméra.
+     * Soleil chaud d'un côté, ombre bleutée de l'autre, ciel au-dessus et reflet du sol en dessous.
+     */
+    private fun lightInto(out: FloatArray, nx: Float, ny: Float, nz: Float) {
+        val lam = (max(0f, nx * SUN_X + ny * SUN_Y + nz * SUN_Z) / 0.668f)
+        val ar: Float; val ag: Float; val ab: Float
+        if (nz < 0f) {
+            val t = nz + 1f
+            ar = 0.38f + (0.56f - 0.38f) * t; ag = 0.36f + (0.57f - 0.36f) * t; ab = 0.33f + (0.59f - 0.33f) * t
+        } else {
+            ar = 0.56f + (0.64f - 0.56f) * nz; ag = 0.57f + (0.68f - 0.57f) * nz; ab = 0.59f + (0.76f - 0.59f) * nz
+        }
+        out[0] = min(1f, ar + 0.42f * lam); out[1] = min(1f, ag + 0.38f * lam); out[2] = min(1f, ab + 0.30f * lam)
+    }
+
+    /** Sol réaliste : un grand carré d'herbe aligné sur la caméra, qui se perd dans la brume de l'horizon. */
+    private fun realGround(g: Face, cx: Float, cy: Float, cY: Float, sY: Float, cP: Float, sP: Float, zRel: Float, dist: Float, ext: Float): Face {
+        val rw = 60f + ext * 5f
+        val ryN = max(-rw, (-0.55f * dist + zRel * sP) / cP)
+        fun at(rx: Float, ry: Float) = floatArrayOf(cx + rx * cY + ry * sY, cy - rx * sY + ry * cY, -0.01f)
+        val pts = listOf(at(-rw, ryN), at(rw, ryN), at(rw, rw), at(-rw, rw))
+        val sc = Mat.GAZON.tileM / 2.4f
+        val uv = FloatArray(8)
+        for ((i, q) in pts.withIndex()) { uv[2 * i] = q[0] * sc; uv[2 * i + 1] = -q[1] * sc }
+        return Face(pts, color = g.color, bias = 1000f, mat = Mat.GAZON, uv = uv, tint = 0xFFEEEDD6.toInt(), holes = g.holes, noEdge = true)
+    }
+
+    /** Ombres portées du soleil sur le sol, en une seule surface : deux ombres qui se recouvrent ne s'assombrissent pas deux fois. */
+    private fun castShadows(p: Project, show: Int, tr: (FloatArray) -> FloatArray, contact: Path): Path {
+        val path = Path()
+        val fh = p.floorH
+        val kx = SUN_X / SUN_Z; val ky = SUN_Y / SUN_Z
+        fun gp(x: Float, y: Float, z: Float) = tr(floatArrayOf(x - kx * z, -y - ky * z, -0.01f))
+        fun poly(q: List<FloatArray>) {
+            var area = 0f
+            for (i in q.indices) { val a = q[i]; val d = q[(i + 1) % q.size]; area += a[0] * d[1] - d[0] * a[1] }
+            val l = if (area >= 0f) q else q.reversed()
+            path.moveTo(l[0][0], l[0][1]); for (i in 1 until l.size) path.lineTo(l[i][0], l[i][1]); path.close()
+        }
+        fun prismShadow(c: FloatArray, z0: Float, z1: Float) {
+            val a = (0 until 4).map { gp(c[2 * it], c[2 * it + 1], z0) }
+            val t = (0 until 4).map { gp(c[2 * it], c[2 * it + 1], z1) }
+            poly(a); poly(t)
+            for (i in 0 until 4) { val j = (i + 1) % 4; poly(listOf(a[i], a[j], t[j], t[i])) }
+        }
+        fun above(k: Int) = p.walls.any { it.lv > k && it.lv <= show }
+        for (wl in p.walls) {
+            if (wl.lv > show || wl.lv < 0) continue
+            val z0 = wl.lv * fh
+            val cn = corners(p, wl)
+            prismShadow(cn, z0, z0 + (if (above(wl.lv)) max(wl.h, fh) else wl.h))
+            if (wl.lv == 0) {
+                // le pied du mur est un peu plus sombre : la maison « repose » sur le sol
+                val mx = (cn[0] + cn[2] + cn[4] + cn[6]) / 4; val my = (cn[1] + cn[3] + cn[5] + cn[7]) / 4
+                val q = (0 until 4).map { k ->
+                    val dx = cn[2 * k] - mx; val dy = cn[2 * k + 1] - my
+                    val dl = hypot(dx, dy).coerceAtLeast(1e-4f)
+                    tr(floatArrayOf(cn[2 * k] + dx / dl * 0.22f, -(cn[2 * k + 1] + dy / dl * 0.22f), -0.01f))
+                }
+                var area = 0f
+                for (i in q.indices) { val a = q[i]; val d = q[(i + 1) % 4]; area += a[0] * d[1] - d[0] * a[1] }
+                val l = if (area >= 0f) q else q.reversed()
+                contact.moveTo(l[0][0], l[0][1]); for (i in 1 until 4) contact.lineTo(l[i][0], l[i][1]); contact.close()
+            }
+        }
+        for (col in p.columns) {
+            if (col.lv > show || col.lv < 0) continue
+            val hx = col.size / 2; val hy = col.depth / 2
+            prismShadow(floatArrayOf(col.x - hx, col.y - hy, col.x + hx, col.y - hy, col.x + hx, col.y + hy, col.x - hx, col.y + hy), col.lv * fh, col.lv * fh + col.h)
+        }
+        val tl = topLevel(p)
+        val top = p.walls.filter { it.lv == tl }
+        if (p.roof.enabled && top.isNotEmpty()) {
+            val bb = levelBounds(p, tl); val o = p.roof.overhang
+            val zt = tl * fh + top.maxOf { it.h }
+            prismShadow(floatArrayOf(bb[0] - o, bb[1] - o, bb[2] + o, bb[1] - o, bb[2] + o, bb[3] + o, bb[0] - o, bb[3] + o), zt, zt + roofRise(p, bb) * 0.5f)
+        }
+        return path
+    }
+
     private fun shadow(f: MutableList<Face>, k: FloatArray, h: Float) {
         val sx = -0.45f * h; val sy = -0.62f * h; val col = 0xFFA9BBA2.toInt()
         for (i in 0 until 4) {
@@ -1613,7 +1706,8 @@ object Render {
 
     /** yaw/pitch en radians. ortho=true → vue de façade orthographique. */
     fun view3d(c: Canvas, p: Project, w: Float, h: Float, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, dims: Int = 0, texts: Boolean = true, pegs: Boolean = true) {
-        c.drawRect(0f, 0f, w, h, Paint().apply { shader = LinearGradient(0f, 0f, 0f, h, 0xFF8DB9E4.toInt(), 0xFFEAF1F7.toInt(), Shader.TileMode.CLAMP) })
+        val real = realistic
+        if (!real) c.drawRect(0f, 0f, w, h, Paint().apply { shader = LinearGradient(0f, 0f, 0f, h, 0xFF8DB9E4.toInt(), 0xFFEAF1F7.toInt(), Shader.TileMode.CLAMP) })
         val b = p.bounds()
         val cx = (b[0] + b[2]) / 2; val cy = -(b[1] + b[3]) / 2
         val ext = max(max(b[2] - b[0], b[3] - b[1]), 4f) + (if (p.roof.enabled) 2 * p.roof.overhang else 0f)
@@ -1636,7 +1730,32 @@ object Render {
         }
         val lx = 0.35f; val ly = -0.5f; val lz = 0.8f
         val ll = sqrt(lx * lx + ly * ly + lz * lz)
-        val faces = buildFaces(p, b)
+        // direction de la caméra dans le repère du monde : une face est vue du côté où sa normale regarde vers la caméra
+        val vfx = sY * cP; val vfy = cY * cP; val vfz = -sP
+        val lt = FloatArray(3)
+        val faces: List<Face>
+        var groundIdx = -1
+        var shadowPath: Path? = null
+        val contactPath = Path()
+        if (real) {
+            val fl = ArrayList<Face>(buildFaces(p, b))
+            groundIdx = fl.indexOfFirst { it.bias == 1000f && it.mat == null }
+            if (!ortho && groundIdx >= 0) {
+                fl[groundIdx] = realGround(fl[groundIdx], cx, cy, cY, sY, cP, sP, -0.01f - cz, dist, ext)
+                shadowPath = castShadows(p, p.viewTo, ::tr, contactPath)
+            }
+            faces = fl
+            // ciel, avec l'horizon à sa vraie place (façades : ligne du sol)
+            if (!ortho) {
+                val yH = (h / 2 - f * tan(pitch)).coerceIn(1f, h)
+                c.drawRect(0f, 0f, w, yH, Paint().apply { shader = LinearGradient(0f, 0f, 0f, yH, SKY_TOP, SKY_HORIZON, Shader.TileMode.CLAMP) })
+                c.drawRect(0f, yH, w, h, Paint().apply { shader = LinearGradient(0f, yH, 0f, yH + 90f, SKY_HORIZON, FOG_GROUND, Shader.TileMode.CLAMP) })
+            } else {
+                val yG = tr(floatArrayOf(cx, cy, -0.01f))[1].coerceIn(1f, h)
+                c.drawRect(0f, 0f, w, yG, Paint().apply { shader = LinearGradient(0f, 0f, 0f, yG, SKY_TOP, SKY_HORIZON, Shader.TileMode.CLAMP) })
+                c.drawRect(0f, yG, w, h, Paint().apply { shader = LinearGradient(0f, yG, 0f, h, 0xFF7DAE5A.toInt(), 0xFF4E7F3C.toInt(), Shader.TileMode.CLAMP) })
+            }
+        } else faces = buildFaces(p, b)
         val nF = faces.size
         val tp = ArrayList<List<FloatArray>>(nF)
         val rp = ArrayList<List<FloatArray>>(nF)
@@ -1671,6 +1790,8 @@ object Render {
             val d0 = tr(floatArrayOf(ax, ay, az))[2]; val d1 = tr(floatArrayOf(ax + od[0], ay + od[1], az + od[2]))[2]
             if (d1 > d0 + 1e-4f) hidden[i] = true
         }
+        // les anciennes ombres « posées » sont remplacées par de vraies ombres portées (les faces restent dans la liste : les indices ne bougent pas)
+        if (real) for (i in 0 until nF) if (faces[i].bias == 900f && faces[i].mat == null) hidden[i] = true
         // le contenu d'une ouverture (cadre, vantail, vitrage…) est toujours dessiné après les morceaux de mur voisins
         for ((i, fc) in faces.withIndex()) {
             if (hidden[i]) continue
@@ -1680,7 +1801,7 @@ object Render {
             if (mn < Float.MAX_VALUE) keys[i] = min(keys[i], mn - 0.001f)
         }
         val order = faces.indices.sortedByDescending { keys[it] }
-        val edge = paint(0x22000000, Paint.Style.STROKE, 1f)
+        val edge = paint(if (real) 0x12000000 else 0x22000000, Paint.Style.STROKE, 1f)
         val clipCache = java.util.IdentityHashMap<List<FloatArray>, Path>()
         fun polyPath(pts: List<FloatArray>) = Path().apply {
             moveTo(pts[0][0], pts[0][1]); for (i in 1 until pts.size) lineTo(pts[i][0], pts[i][1]); close()
@@ -1706,7 +1827,17 @@ object Render {
             var nx = uy * vz - uz * vy; var ny = uz * vx - ux * vz; var nz = ux * vy - uy * vx
             val nl = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-6f)
             nx /= nl; ny /= nl; nz /= nl
-            val sh = 0.6f + 0.4f * abs((nx * lx + ny * ly + nz * lz) / ll)
+            val shR: Float; val shG: Float; val shB: Float
+            if (real) {
+                if (nx * vfx + ny * vfy + nz * vfz > 0f) { nx = -nx; ny = -ny; nz = -nz }
+                lightInto(lt, nx, ny, nz)
+                // le verre et les voiles ne prennent que la moitié de l'ombrage
+                val soft = fc.mat == null && Color.alpha(fc.color) < 255
+                shR = if (soft) 0.5f + 0.5f * lt[0] else lt[0]; shG = if (soft) 0.5f + 0.5f * lt[1] else lt[1]; shB = if (soft) 0.5f + 0.5f * lt[2] else lt[2]
+            } else {
+                val sh0 = 0.6f + 0.4f * abs((nx * lx + ny * ly + nz * lz) / ll)
+                shR = sh0; shG = sh0; shB = sh0
+            }
             val path = polyPath(pts)
             if (fc.holes.isNotEmpty()) {
                 path.fillType = Path.FillType.EVEN_ODD
@@ -1732,9 +1863,9 @@ object Render {
                     val tpnt = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         this.shader = shader; isFilterBitmap = true
                         colorFilter = LightingColorFilter(Color.rgb(
-                            (Color.red(fc.tint) * sh).toInt().coerceIn(0, 255),
-                            (Color.green(fc.tint) * sh).toInt().coerceIn(0, 255),
-                            (Color.blue(fc.tint) * sh).toInt().coerceIn(0, 255)), 0)
+                            (Color.red(fc.tint) * shR).toInt().coerceIn(0, 255),
+                            (Color.green(fc.tint) * shG).toInt().coerceIn(0, 255),
+                            (Color.blue(fc.tint) * shB).toInt().coerceIn(0, 255)), 0)
                         // le léger contour de même teinte referme les jointures entre morceaux voisins
                         style = Paint.Style.FILL_AND_STROKE; strokeWidth = 0.8f; strokeJoin = Paint.Join.ROUND
                     }
@@ -1746,15 +1877,25 @@ object Render {
                 val tn = if (m != null) fc.tint else -1
                 val col = Color.argb(
                     if (m != null) 255 else Color.alpha(base),
-                    (Color.red(base) * sh * Color.red(tn) / 255f).toInt().coerceIn(0, 255),
-                    (Color.green(base) * sh * Color.green(tn) / 255f).toInt().coerceIn(0, 255),
-                    (Color.blue(base) * sh * Color.blue(tn) / 255f).toInt().coerceIn(0, 255))
+                    (Color.red(base) * shR * Color.red(tn) / 255f).toInt().coerceIn(0, 255),
+                    (Color.green(base) * shG * Color.green(tn) / 255f).toInt().coerceIn(0, 255),
+                    (Color.blue(base) * shB * Color.blue(tn) / 255f).toInt().coerceIn(0, 255))
                 val pt = paint(col, if (opaque) Paint.Style.FILL_AND_STROKE else Paint.Style.FILL, 0.8f)
                 pt.strokeJoin = Paint.Join.ROUND
                 c.drawPath(path, pt)
             }
             if (!fc.noEdge) c.drawPath(path, edge)
             if (cp != null) c.restore()
+            if (real && !ortho && i == groundIdx) {
+                // sur le sol : ombres portées, puis brume qui fond l'herbe dans l'horizon (le sol percé du sous-sol reste percé)
+                c.save(); c.clipPath(path)
+                c.drawPath(contactPath, paint(0x30101C34, Paint.Style.FILL))
+                shadowPath?.let { c.drawPath(it, paint(0x55101C34, Paint.Style.FILL)) }
+                val yF = pts[2][1]
+                val y1 = yF + max(90f, (h - yF) * 0.28f)
+                if (yF < h) c.drawRect(0f, 0f, w, y1, Paint().apply { shader = LinearGradient(0f, yF, 0f, y1, FOG_GROUND, 0x00C4D9C6, Shader.TileMode.CLAMP) })
+                c.restore()
+            }
         }
         if (texts && !ortho && p.texts.isNotEmpty()) {
             drawTexts3d(c, p, w, h, faces, tp, hidden, f, dist, { pts -> polyPath(pts) }) { v -> tr(v) }

@@ -1474,6 +1474,7 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
     var panelOpen by remember { mutableStateOf(false) }     // panneau de réglages du plan : fermé au départ
     var panelBig by remember { mutableStateOf(false) }
     var texts3d by remember { mutableStateOf(true) }        // textes écrits sur le plan, visibles en 3D
+    var real3d by remember { mutableStateOf(Render.realistic) }   // rendu réaliste (soleil, ombres, herbe) ou rendu simple
     var pegs3d by remember { mutableStateOf(true) }         // piquets de piquetage, visibles en 3D
     var dims3d by remember { mutableIntStateOf(0) }         // mesures en 3D : 0 aucune, 1 principales, 2 avec le détail des murs
     var set3d by remember { mutableStateOf(false) }
@@ -1578,12 +1579,13 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
             when (tab) {
                 0 -> PlanEditor(project, tool, forme, pickMode, full) { full = !full }
                 1 -> Box(Modifier.fillMaxSize()) {
-                    Scene(project, yaw, pitch, zoom, false, Modifier.fillMaxSize(), orbit, dims3d, texts3d, pegs3d)
+                    Scene(project, yaw, pitch, zoom, false, Modifier.fillMaxSize(), orbit, dims3d, texts3d, pegs3d, real3d)
                     Column(Modifier.align(Alignment.TopStart).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             FloatChip(Ico.RULER, "Mesures", dims3d > 0) { dims3d = if (dims3d == 0) 1 else 0 }
                             if (dims3d > 0) FloatChip(null, "Détail des murs", dims3d == 2) { dims3d = if (dims3d == 2) 1 else 2 }
                             FloatChip(Ico.CUBE, "Réglages", set3d) { set3d = !set3d }
+                            FloatChip(null, "Réaliste", real3d) { real3d = !real3d; Render.realistic = real3d }
                         }
                         if (project.texts.any { it.show != 1 }) FloatChip(Ico.TEXT, "Textes", texts3d) { texts3d = !texts3d }
                         if (project.pegs.isNotEmpty() || project.axes.isNotEmpty()) {
@@ -1652,8 +1654,9 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
 }
 
 @Composable
-fun Scene(p: Project, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, modifier: Modifier, onGesture: (Offset, Float) -> Unit = { _, _ -> }, dims: Int = 0, texts: Boolean = true, pegs: Boolean = true) {
+fun Scene(p: Project, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, modifier: Modifier, onGesture: (Offset, Float) -> Unit = { _, _ -> }, dims: Int = 0, texts: Boolean = true, pegs: Boolean = true, real: Boolean = Render.realistic) {
     Canvas(modifier.clipToBounds().pointerInput(Unit) { detectTransformGestures { _, pan, z, _ -> onGesture(pan, z) } }) {
+        Render.realistic = real
         drawIntoCanvas { Render.view3d(it.nativeCanvas, p, size.width, size.height, yaw, pitch, zoom, ortho, dims, texts, pegs) }
     }
 }
