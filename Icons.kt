@@ -11,7 +11,7 @@ enum class Ico {
     SELECT, MOVE, PAN, ERASE, WALL, COLUMN, SLAB, DOOR, WINDOW, STAIR, ENTRY, SURFACE, DECO, TEXT, PEG,
     IMAGE, UNDO, TRASH, SAVE, EXPORT, FOLDER, PLAN2D, CUBE, FACADE, ROOF,
     ZOOM_IN, ZOOM_OUT, FIT, PLUS, MINUS, CHECK, SCAN, FLIP, COPY, CLOSE, LEVELS, RULER, REDO, MORE, FULL, ARROW, CHEV,
-    EDIT, TRANSFORM
+    EDIT, TRANSFORM, DRAW, TRIM, GRID
 }
 
 object Icons {
@@ -208,6 +208,21 @@ object Icons {
                 poly(true, true, 12f, 8.5f, 17.5f, 14f, 12f, 19.5f, 6.5f, 14f)
                 curve(4f, 10f, 5f, 5.5f, 9f, 3f, 13f, 3.2f); curve(13f, 3.2f, 16.5f, 3.4f, 19f, 5.3f, 20f, 8f)
                 poly(false, false, 16.5f, 8f, 20f, 8f, 20.3f, 4.2f)
+            }
+            Ico.DRAW -> {
+                // une ligne brisée avec ses points
+                poly(false, false, 3f, 17f, 9f, 8f, 14f, 15f, 21f, 6f)
+                dot(3f, 17f, 1.8f); dot(9f, 8f, 1.8f); dot(14f, 15f, 1.8f); dot(21f, 6f, 1.8f)
+            }
+            Ico.TRIM -> {
+                // un coin refermé, avec ses deux bouts marqués
+                poly(false, false, 6f, 4f, 6f, 18f, 20f, 18f)
+                line(3f, 4f, 9f, 4f); line(20f, 15f, 20f, 21f)
+                line(6f, 18f, 3f, 21f)
+            }
+            Ico.GRID -> {
+                rect(4f, 4f, 20f, 20f)
+                line(4f, 9.3f, 20f, 9.3f); line(4f, 14.7f, 20f, 14.7f); line(9.3f, 4f, 9.3f, 20f); line(14.7f, 4f, 14.7f, 20f)
             }
             Ico.RULER -> {
                 poly(true, true, 3f, 15f, 15f, 3f, 21f, 9f, 9f, 21f)

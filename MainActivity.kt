@@ -664,6 +664,162 @@ fun MeasurePanel(p: Project) {
     )
 }
 
+/** Dans l'outil Dessin : polyligne, arc, hachure ou étiquette. */
+@Composable
+fun DrawModeRow(p: Project) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Forme", fontSize = 12.sp)
+        listOf("Polyligne", "Arc", "Hachure", "Étiquette").forEachIndexed { i, n -> Chip(n, p.drawMode == i) { p.chooseDrawMode(i) } }
+    }
+}
+
+/** Pastilles de couleur : la couleur choisie est cerclée de bleu. */
+@Composable
+private fun ColorDots(colors: List<Int>, current: Int, onPick: (Int) -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        colors.forEach { col ->
+            Box(
+                Modifier.size(32.dp).clip(CircleShape).background(Color(col))
+                    .border(if (col == current) 3.dp else 1.dp, if (col == current) Color(0xFF1E88E5) else Color.Gray, CircleShape)
+                    .clickable { onPick(col) }
+            )
+        }
+    }
+}
+
+private val HATCH_FILLS = listOf(0x55FFB74D, 0x5581C784, 0x5564B5F6, 0x55E57373, 0x55BA68C8, 0x55B0BEC5).map { it.toInt() }
+
+/** Aspect d'un dessin : couleur, épaisseur, tirets (polyligne, arc) ou hachures et fond (hachure). */
+@Composable
+fun DessinStyleRows(d: Dessin, onChange: (Dessin) -> Unit) {
+    Text("Couleur du trait", fontSize = 12.sp)
+    ColorDots(TEXT_COLORS, d.color) { onChange(d.copy(color = it)) }
+    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Trait", fontSize = 12.sp)
+        listOf("Fin" to 1.5f, "Moyen" to 2.5f, "Épais" to 4f, "Très épais" to 6f).forEach { (n, w) -> Chip(n, abs(d.width - w) < 0.01f) { onChange(d.copy(width = w)) } }
+    }
+    if (d.kind != DKind.HATCH) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Chip("Trait plein", !d.dash) { onChange(d.copy(dash = false)) }
+            Chip("Tirets", d.dash) { onChange(d.copy(dash = true)) }
+        }
+    } else {
+        Text("Hachures", fontSize = 12.sp)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            HatchStyle.values().forEach { h -> Chip(h.label, d.hatch == h) { onChange(d.copy(hatch = h)) } }
+        }
+        LabeledSlider("Écart", d.spacing, 0.05f..1f, { "${(it * 100).roundToInt()} cm" }) { onChange(d.copy(spacing = it.coerceAtLeast(0.02f))) }
+        Text("Fond", fontSize = 12.sp)
+        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip("Aucun", d.fill == 0) { onChange(d.copy(fill = 0)) }
+            HATCH_FILLS.forEach { col ->
+                Box(
+                    Modifier.size(32.dp).clip(CircleShape).background(Color.White).background(Color(col))
+                        .border(if (col == d.fill) 3.dp else 1.dp, if (col == d.fill) Color(0xFF1E88E5) else Color.Gray, CircleShape)
+                        .clickable { onChange(d.copy(fill = col)) }
+                )
+            }
+        }
+    }
+}
+
+/** Réglages des prochains dessins (rien n'est choisi sur le plan). */
+@Composable
+fun DrawPanel(p: Project) {
+    when (p.drawMode) {
+        3 -> {
+            Text("Aspect des prochaines étiquettes", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            TextPanel(p.tplText, false, { n -> p.tplText = n }) {}
+        }
+        else -> {
+            if (p.drawMode == 2) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Contour", fontSize = 12.sp)
+                    Chip("Tracé au doigt", !p.hatchPick) { p.hatchPick = false }
+                    Chip("Dalle ou gazon touché", p.hatchPick) { p.hatchPick = true }
+                }
+            }
+            Text("Aspect des prochains dessins", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            DessinStyleRows(p.tplDraw.copy(kind = DKind.values()[p.drawMode.coerceIn(0, 2)])) { p.tplDraw = it }
+        }
+    }
+}
+
+/** Dessin choisi sur le plan : on change son aspect, on le déplace avec les flèches. */
+@Composable
+fun DessinPanel(d: Dessin, p: Project) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            when (d.kind) {
+                DKind.POLY -> "Polyligne · ${d.pts.size} points · " + fmtM(dessinLength(d), p.mmOn)
+                DKind.ARC -> "Arc · " + fmtM(dessinLength(d), p.mmOn)
+                DKind.HATCH -> "Hachure · %.2f m²".format(polyArea(d.pts))
+            },
+            Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1
+        )
+        if (d.kind == DKind.POLY && d.pts.size >= 3) Chip(if (d.closed) "Ouverte" else "Fermer", d.closed) { p.styleDessin(d.copy(closed = !d.closed)) }
+    }
+    DessinStyleRows(d) { p.styleDessin(it) }
+    MovePad(p)
+}
+
+/** Outil Ajuster : refermer un coin, prolonger ou couper un mur. */
+@Composable
+fun TrimPanel(p: Project) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("Coin", "Prolonger", "Couper").forEachIndexed { i, n -> Chip(n, p.trimMode == i) { p.trimMode = i; p.trimFirst = null } }
+    }
+    Text(
+        when (p.trimMode) {
+            0 -> "Touchez deux murs, chacun du côté à garder : ils sont prolongés ou raccourcis jusqu'à se rejoindre en un coin propre."
+            1 -> "Touchez le bout d'un mur : il se prolonge tout droit jusqu'au premier mur qu'il rencontre."
+            else -> "Touchez un mur à l'endroit où le couper en deux (au 5 cm près). Les portes et fenêtres restent en place."
+        },
+        fontSize = 12.sp
+    )
+}
+
+private fun stepName(v: Float): String = if (v >= 1f) (if (v == v.roundToInt().toFloat()) "${v.roundToInt()} m" else "%.1f m".format(v)) else "${(v * 100).roundToInt()} cm"
+
+/** Précision : grille du plan, pas d'accrochage, aimants et cotes au millimètre. Un seul bouton au-dessus du plan, qui déroule le menu. */
+@Composable
+fun PrecisionMenu(p: Project) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xF20D2A6B)).clickable { open = true }
+                .padding(horizontal = 9.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconGlyph(Ico.GRID, 18.dp, Color.White)
+            Spacer(Modifier.width(6.dp))
+            Text(if (p.gridStep > 0f) stepName(p.gridStep) else "Aucune", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Spacer(Modifier.width(4.dp))
+            IconGlyph(Ico.CHEV, 16.dp, Color.White)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp).widthIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val grids = listOf(0f, 0.1f, 0.25f, 0.5f, 1f, 2f)
+                ChipGroup("Grille du plan", grids.map { (if (it == 0f) "Sans grille" else stepName(it)) to (p.gridStep == it) }, 3) { p.gridStep = grids[it] }
+                val steps = listOf(0f, 0.01f, 0.05f, 0.1f, 0.25f, 0.5f, 1f)
+                ChipGroup("Les points tombent sur", steps.map { (if (it == 0f) "Libre" else stepName(it)) to (p.snapStep == it) }, 3) { p.snapStep = steps[it] }
+                ChipGroup("Aimants et affichage", listOf("Bouts des murs" to p.snapEnds, "Milieux des murs" to p.snapMid, "Cotes au millimètre" to p.mmOn), 2) {
+                    when (it) { 0 -> p.snapEnds = !p.snapEnds; 1 -> p.snapMid = !p.snapMid; else -> p.mmOn = !p.mmOn }
+                }
+            }
+        }
+    }
+}
+
+/** Un titre et des pastilles à choisir, rangées par lignes de perRow : la pastille foncée est celle qui est active. */
+@Composable
+private fun ChipGroup(title: String, items: List<Pair<String, Boolean>>, perRow: Int, onPick: (Int) -> Unit) {
+    Text(title, Modifier.padding(top = 4.dp), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0D2A6B))
+    items.withIndex().chunked(perRow).forEach { row ->
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { row.forEach { (i, it) -> Chip(it.first, it.second) { onPick(i) } } }
+    }
+}
+
 /** Les niveaux du bâtiment : un seul bouton au-dessus du plan, qui déroule la liste. */
 @Composable
 fun LevelMenu(p: Project) {
@@ -739,7 +895,7 @@ fun FormeRow(sel: Forme, options: List<Forme>, onPick: (Forme) -> Unit) {
 }
 
 /** Outils dont on peut choisir plusieurs éléments d'un coup (avec « Choisir » dans le panneau de l'outil). */
-private val PICKABLE = setOf(Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.COLUMN, Tool.DOOR, Tool.WINDOW, Tool.STAIR, Tool.ENTRY, Tool.DECO, Tool.TEXT, Tool.PEG)
+private val PICKABLE = setOf(Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.COLUMN, Tool.DOOR, Tool.WINDOW, Tool.STAIR, Tool.ENTRY, Tool.DECO, Tool.TEXT, Tool.PEG, Tool.DRAW)
 
 /** Tout choisir / Aucun, et choisir d'un coup tous les murs, toutes les portes, toutes les fenêtres… du niveau. */
 @Composable
@@ -748,7 +904,7 @@ fun SelectionBar(p: Project, tool: Tool) {
     val n = p.countKind(kind)
     val kinds = listOf(
         Tool.WALL to "Murs", Tool.DOOR to "Portes", Tool.WINDOW to "Fenêtres", Tool.COLUMN to "Poteaux", Tool.SLAB to "Dalles",
-        Tool.SURFACE to "Gazon", Tool.DECO to "Objets", Tool.STAIR to "Escaliers", Tool.ENTRY to "Marches", Tool.TEXT to "Textes", Tool.PEG to (if (p.pegMode == 1) "Axes" else "Piquets")
+        Tool.SURFACE to "Gazon", Tool.DECO to "Objets", Tool.STAIR to "Escaliers", Tool.ENTRY to "Marches", Tool.TEXT to "Textes", Tool.DRAW to "Dessins", Tool.PEG to (if (p.pegMode == 1) "Axes" else "Piquets")
     )
     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Chip("Tout choisir ($n)", false) { p.selectKind(kind) }
@@ -833,7 +989,7 @@ fun PropsPanel(
     open: Boolean, onOpen: (Boolean) -> Unit, big: Boolean, onBig: (Boolean) -> Unit
 ) {
     val sel = p.sel
-    if (sel == null && tool !in PICKABLE && tool !in listOf(Tool.SELECT, Tool.MOVE, Tool.DUPLICATE, Tool.TRANSFORM, Tool.MEASURE)) return
+    if (sel == null && tool !in PICKABLE && tool !in listOf(Tool.SELECT, Tool.MOVE, Tool.DUPLICATE, Tool.TRANSFORM, Tool.MEASURE, Tool.TRIM)) return
     val ctxP = LocalContext.current
     val screenH = LocalConfiguration.current.screenHeightDp
     val choosing = pickMode && tool in PICKABLE
@@ -846,6 +1002,7 @@ fun PropsPanel(
         tool == Tool.DUPLICATE -> { title = "Dupliquer"; hint = "Copier des éléments" }
         tool == Tool.TRANSFORM -> { title = "Transformer"; hint = "Tourner, retourner, décaler, aligner ou diviser" }
         tool == Tool.MEASURE -> { title = "Mètre"; hint = "Mesurer sur le plan" }
+        tool == Tool.TRIM -> { title = "Ajuster"; hint = "Refermer un coin, prolonger ou couper des murs" }
         p.multi.size >= 2 -> { title = "${p.multi.size} éléments choisis" }
         sel is Sel.W -> { title = "Mur choisi"; deletable = true }
         sel is Sel.O -> { title = if (p.openings.firstOrNull { it.id == sel.id }?.type == OType.DOOR) "Porte choisie" else "Fenêtre choisie"; deletable = true }
@@ -855,6 +1012,7 @@ fun PropsPanel(
         sel is Sel.L -> { title = "Texte choisi"; deletable = true }
         sel is Sel.P -> { title = "Piquet " + (p.pegs.firstOrNull { it.id == sel.id }?.name ?: "") + " choisi"; deletable = true }
         sel is Sel.X -> { title = "Axe " + (p.axes.firstOrNull { it.id == sel.id }?.name ?: "") + " choisi"; deletable = true }
+        sel is Sel.G -> { title = when (p.drawings.firstOrNull { it.id == sel.id }?.kind) { DKind.ARC -> "Arc choisi"; DKind.HATCH -> "Hachure choisie"; else -> "Polyligne choisie" }; deletable = true }
         sel is Sel.T -> { title = if (p.stairs.firstOrNull { it.id == sel.id }?.kind?.entry == true) "Marches d'entrée choisies" else "Escalier choisi"; deletable = true }
         tool == Tool.SELECT -> { title = "Choisir"; hint = "Touchez des éléments pour les choisir (plusieurs possible). Retouchez-en un pour le retirer." }
         tool == Tool.MOVE -> { title = "Déplacer"; hint = "Faites glisser un élément. Si plusieurs sont choisis, touchez l'un d'eux : tous bougent ensemble. À deux doigts : zoom et déplacement de la vue." }
@@ -864,6 +1022,15 @@ fun PropsPanel(
         tool == Tool.SURFACE -> { title = "Gazon, tapis, sols"; hint = "Choisissez la forme puis tracez" }
         tool == Tool.DECO -> { title = "Décoration"; hint = "Meubles, plantes, extérieur" }
         tool == Tool.TEXT -> { title = "Texte"; hint = "Touchez le plan pour écrire (Douche, Fenêtre, Salon…). Touchez un texte pour le choisir, retouchez-le pour le modifier." }
+        tool == Tool.DRAW -> {
+            title = "Dessin · " + listOf("Polyligne", "Arc", "Hachure", "Étiquette")[p.drawMode.coerceIn(0, 3)]
+            hint = when (p.drawMode) {
+                0 -> "Touchez chaque point du tracé, puis « Terminer ». « Reculer » enlève le dernier point ; touchez le premier point pour refermer la forme."
+                1 -> "Touchez le départ, un point de passage, puis l'arrivée : l'arc se trace tout seul."
+                2 -> "Touchez les points du contour, puis « Terminer » ; ou touchez une dalle ou un gazon pour le hachurer."
+                else -> "Touchez ce qu'il faut désigner, puis l'endroit où écrire : le texte est relié par un trait avec une flèche."
+            }
+        }
         tool == Tool.PEG && p.pegMode == 1 -> { title = "Axes"; hint = "Touchez un mur pour tirer son axe (au centre du mur). Touchez deux points dans le vide pour tracer un axe libre. Touchez une bulle ou une ligne pour la choisir, retouchez-la pour la renommer. Touchez une cote pour changer l'intervalle : les murs suivent." }
         tool == Tool.PEG -> { title = "Piquet"; hint = "Touchez l'extrémité d'un mur pour y planter un piquet (A, B, C…). Touchez un piquet pour le choisir, retouchez-le pour le renommer." }
         tool == Tool.COLUMN -> { title = "Poteaux"; hint = "Style des nouveaux poteaux" }
@@ -900,6 +1067,7 @@ fun PropsPanel(
             }
         }
         if (tool == Tool.PEG) PegModeRow(p)
+        if (tool == Tool.DRAW && !choosing) DrawModeRow(p)
         if (!choosing && (tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE)) AddSubRow(p)
         if (choosing || tool == Tool.SELECT || tool == Tool.MOVE) {
             SelectionBar(p, tool)
@@ -909,6 +1077,7 @@ fun PropsPanel(
             tool == Tool.DUPLICATE -> DuplicatePanel(p)
             tool == Tool.TRANSFORM -> TransformPanel(p)
             tool == Tool.MEASURE -> MeasurePanel(p)
+            tool == Tool.TRIM -> TrimPanel(p)
             p.multi.size >= 2 -> MultiPanel(p)
             sel is Sel.W -> p.walls.firstOrNull { it.id == sel.id }?.let { wl -> WallPanel(wl, p) { n -> p.updateWall(n) } }
             sel is Sel.O -> p.openings.firstOrNull { it.id == sel.id }?.let { OpeningPanel(it) { n -> p.updateOpening(n) } }
@@ -920,11 +1089,13 @@ fun PropsPanel(
                 TextPanel(tx, true, { n -> p.styleText(n) }) { p.textDialog = TextDlg(tx.id, tx.x, tx.y, tx.text) }
                 if (tool == Tool.TEXT && !choosing) MovePad(p)
             }
+            sel is Sel.G -> p.drawings.firstOrNull { it.id == sel.id }?.let { DessinPanel(it, p) }
             sel is Sel.P -> PegPanel(p, p.pegs.firstOrNull { it.id == sel.id }, tool == Tool.PEG && !choosing)
             sel is Sel.X -> AxePanel(p, p.axes.firstOrNull { it.id == sel.id }, tool == Tool.PEG && !choosing)
             tool == Tool.SELECT || tool == Tool.MOVE || choosing -> {}
             tool == Tool.PEG && p.pegMode == 1 -> AxePanel(p, null, false)
             tool == Tool.PEG -> PegPanel(p, null, false)
+            tool == Tool.DRAW -> DrawPanel(p)
             tool == Tool.WALL -> {
                 FormeRow(forme, Forme.values().toList(), onForme)
                 Chip("Équerre auto 90° : " + (if (p.squareOn) "oui" else "non"), p.squareOn) { p.squareOn = !p.squareOn }
@@ -1037,7 +1208,7 @@ fun TextDialog(p: Project, dlg: TextDlg) {
     val lum = (0.299f * ((st.color shr 16) and 255) + 0.587f * ((st.color shr 8) and 255) + 0.114f * (st.color and 255)) / 255f
     AlertDialog(
         onDismissRequest = { p.textDialog = null },
-        title = { Text(if (existing == null) "Écrire sur le plan" else "Modifier le texte") },
+        title = { Text(if (existing == null) (if (dlg.tip != null) "Écrire l'étiquette" else "Écrire sur le plan") else "Modifier le texte") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
@@ -1070,7 +1241,7 @@ fun TextDialog(p: Project, dlg: TextDlg) {
                 val d = p.textDialog
                 p.textDialog = null
                 if (d != null) {
-                    if (d.id == 0L) { p.tplText = st.copy(id = 0L, text = ""); p.addText(d.x, d.y, txt) }
+                    if (d.id == 0L) { p.tplText = st.copy(id = 0L, text = "", lead = false); p.addText(d.x, d.y, txt, d.tip) }
                     else p.editText(d.id, txt, st)
                 }
             }) { Text("Valider") }
@@ -1673,7 +1844,11 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
     var square by remember { mutableStateOf(false) }
     var vs by remember { mutableStateOf(IntSize.Zero) }
     // un axe commencé (premier point posé) s'abandonne quand on change d'outil
-    LaunchedEffect(tool) { if (tool != Tool.PEG) p.axePending = null }
+    LaunchedEffect(tool) {
+        if (tool != Tool.PEG) p.axePending = null
+        if (tool != Tool.DRAW) p.drawCancel()
+        if (tool != Tool.TRIM) p.trimFirst = null
+    }
     fun toW(o: Offset) = Offset((o.x - off.x) / scale, (o.y - off.y) / scale)
     fun zoomBy(f: Float) {
         val c = Offset(vs.width / 2f, vs.height / 2f)
@@ -1786,6 +1961,8 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                             Tool.COLUMN -> p.addColumn(w.x, w.y)
                             Tool.DECO -> p.addDeco(w.x, w.y)
                             Tool.TEXT -> p.textTap(w.x, w.y)
+                            Tool.DRAW -> p.drawTap(w.x, w.y)?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
+                            Tool.TRIM -> Toast.makeText(ctx, p.trimTap(w.x, w.y), Toast.LENGTH_SHORT).show()
                             Tool.PEG -> if (p.pegMode == 1) {
                                 p.axeTap(w.x, w.y, maxOf(0.3f, 26.dp.toPx() / scale), scale / (minOf(vs.width, vs.height).coerceAtLeast(1) / 900f))
                                     ?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
@@ -1806,11 +1983,24 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
         }
         // en haut à gauche : le niveau (menu déroulant) puis, en dessous, de petits bandeaux d'une ligne
         Column(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 56.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            LevelMenu(p)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { LevelMenu(p); PrecisionMenu(p) }
+            if (tool == Tool.DRAW && p.drawPts.isNotEmpty()) {
+                val dp = p.drawPts
+                var dl = 0f
+                for (i in 0 until dp.size - 1) dl += hypot(dp[i + 1].first - dp[i].first, dp[i + 1].second - dp[i].second)
+                InfoPill("${dp.size} point${if (dp.size > 1) "s" else ""}" + (if (dp.size > 1) " · " + fmtM(dl, p.mmOn) else ""), 0xDD0D2A6B)
+            }
             if (draftPts.isEmpty() && p.multi.size == 1) {
                 val ss = p.multi[0]
                 val info: String? = when (ss) {
-                    is Sel.W -> p.walls.firstOrNull { it.id == ss.id }?.let { "Long. %.2f m · Ép. %d cm · H %.2f m".format(it.len, (it.t * 100).roundToInt(), it.h) }
+                    is Sel.W -> p.walls.firstOrNull { it.id == ss.id }?.let { "Long. " + fmtM(it.len, p.mmOn) + " · Ép. %d cm · H %.2f m".format((it.t * 100).roundToInt(), it.h) }
+                    is Sel.G -> p.drawings.firstOrNull { it.id == ss.id }?.let { d ->
+                        when (d.kind) {
+                            DKind.POLY -> "Polyligne · ${d.pts.size} points · " + fmtM(dessinLength(d), p.mmOn)
+                            DKind.ARC -> "Arc · " + fmtM(dessinLength(d), p.mmOn)
+                            DKind.HATCH -> "Hachure · %.2f m²".format(polyArea(d.pts))
+                        }
+                    }
                     is Sel.O -> p.openings.firstOrNull { it.id == ss.id }?.let { "Larg. %.2f m · H %.2f m · Allège %.2f m".format(it.w, it.h, it.sill) }
                     is Sel.C -> p.columns.firstOrNull { it.id == ss.id }?.let { "%d × %d cm · H %.2f m".format((it.size * 100).roundToInt(), (it.depth * 100).roundToInt(), it.h) }
                     is Sel.S -> p.slabs.firstOrNull { it.id == ss.id }?.let { sl ->
@@ -1851,13 +2041,24 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                 val live = if (forme == Forme.LINE && tool == Tool.WALL) {
                     val a = draftPts[0]; val b = draftPts[1]
                     val ang = ((Math.toDegrees(atan2((b.second - a.second).toDouble(), (b.first - a.first).toDouble())) + 360.0) % 360.0).roundToInt()
-                    "Long. %.2f m · Angle %d° · Ép. %d cm".format(hypot(bw, bh), ang, th) + (if (square) " · 90° ✔" else "")
+                    "Long. " + fmtM(hypot(bw, bh), p.mmOn) + " · Angle %d° · Ép. %d cm".format(ang, th) + (if (square) " · 90° ✔" else "")
                 } else if (tool == Tool.SLAB || tool == Tool.SURFACE) {
                     "%.2f × %.2f m · %.1f m²".format(bw, bh, polyArea(draftPts))
                 } else {
                     "%.2f × %.2f m · Ép. %d cm".format(bw, bh, th)
                 }
                 InfoPill(live, 0xDD0D2A6B)
+            }
+        }
+        if (tool == Tool.DRAW && (p.drawPts.isNotEmpty() || p.drawTip != null)) {
+            Row(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp, start = 8.dp, end = 8.dp).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Chip("Reculer", false) { p.drawBack() }
+                if (p.drawMode == 0 && p.drawPts.size >= 3) Chip("Fermer", false) { Toast.makeText(ctx, p.drawFinish(true), Toast.LENGTH_SHORT).show() }
+                if (p.drawMode == 0 || p.drawMode == 2) Chip("Terminer", true) { Toast.makeText(ctx, p.drawFinish(false), Toast.LENGTH_SHORT).show() }
+                Chip("Abandonner", false) { p.drawCancel() }
             }
         }
         Column(Modifier.align(Alignment.TopEnd).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

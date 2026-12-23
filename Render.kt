@@ -83,10 +83,16 @@ object Render {
         fun sx(x: Float) = x * s + ox
         fun sy(y: Float) = y * s + oy
         c.drawRect(0f, 0f, w, h, paint(Color.WHITE))
-        if (s >= 14f) {
+        val gst = p.gridStep
+        if (gst > 0f && gst * s >= 7f) {
+            // grille réglable : un trait tous les « pas » ; avec un pas fin, chaque mètre est un peu plus marqué
             val gp = paint(0xFFE3E8EC.toInt(), Paint.Style.STROKE, 1f)
-            var x = floor(-ox / s); while (x * s + ox <= w) { c.drawLine(x * s + ox, 0f, x * s + ox, h, gp); x += 1f }
-            var y = floor(-oy / s); while (y * s + oy <= h) { c.drawLine(0f, y * s + oy, w, y * s + oy, gp); y += 1f }
+            val gm = paint(0xFFCDD5DB.toInt(), Paint.Style.STROKE, 1.4f)
+            fun major(v: Float) = gst < 1f && abs(v - v.roundToInt()) < 1e-3f
+            var kx = floor(-ox / (s * gst)).toInt()
+            while (kx * gst * s + ox <= w) { val xx = kx * gst * s + ox; c.drawLine(xx, 0f, xx, h, if (major(kx * gst)) gm else gp); kx++ }
+            var ky = floor(-oy / (s * gst)).toInt()
+            while (ky * gst * s + oy <= h) { val yy = ky * gst * s + oy; c.drawLine(0f, yy, w, yy, if (major(ky * gst)) gm else gp); ky++ }
         }
         fun quad(f: FloatArray) = Path().apply {
             moveTo(sx(f[0]), sy(f[1])); lineTo(sx(f[2]), sy(f[3])); lineTo(sx(f[4]), sy(f[5])); lineTo(sx(f[6]), sy(f[7])); close()
@@ -119,6 +125,7 @@ object Render {
             val mx = sl.pts.map { it.first }.average().toFloat(); val my = sl.pts.map { it.second }.average().toFloat()
             c.drawText("${sl.name} %.1f m²".format(polyArea(sl.pts)), sx(mx), sy(my), ap)
         }
+        drawDessins(c, p, lvl, u, s, sels, { v -> sx(v) }, { v -> sy(v) }, true)
         for (wl in p.walls) {
             if (wl.lv != lvl) continue
             val q = quad(corners(p, wl))
@@ -277,10 +284,12 @@ object Render {
             if (Sel.D(dc.id) in sels) c.drawRect(rect, hi)
             c.restore()
         }
+        drawDessins(c, p, lvl, u, s, sels, { v -> sx(v) }, { v -> sy(v) }, false)
         // textes (écrits sur le plan) ; ceux réservés à la 3D n'apparaissent, en pâle, que pendant la modification
         for (tx in p.texts) {
             if (tx.lv != lvl) continue
             if (tx.show == 2 && !showHidden) continue
+            if (tx.lead) drawLeader(c, tx, s, u, sx(tx.x), sy(tx.y), sx(tx.lx), sy(tx.ly), if (tx.show == 2) 90 else 255)
             c.save()
             c.translate(sx(tx.x), sy(tx.y)); c.rotate(tx.rot)
             drawTextBlock(c, tx, tx.size * s, if (tx.show == 2) 90 else 255)
@@ -343,7 +352,7 @@ object Render {
             val l = wl.len.coerceAtLeast(1e-4f)
             val ux = (wl.bx - wl.ax) / l; val uy = (wl.by - wl.ay) / l
             val nx = -uy; val ny = ux
-            val txt = "%.2f m".format(wl.len)
+            val txt = fmtM(wl.len, p.mmOn)
             val tw = tp.measureText(txt)
             if (!force && wl.len * s < tw * 0.95f) return                  // mur trop court à l'écran pour porter sa cote : elle réapparaît en zoomant
             // la cote se place le long du mur, juste à côté de lui (elle ne le recouvre pas) ; si une porte ou une autre cote est
@@ -419,6 +428,123 @@ object Render {
         // axes de construction (bulles A–A et intervalles), puis le piquetage : cordeau et distances entre piquets, diagonales, piquets lettrés
         drawAxes2d(c, p, u, s, sels, { v -> sx(v) }, { v -> sy(v) })
         drawPegs2d(c, p, lvl, u, sels, { v -> sx(v) }, { v -> sy(v) })
+        drawDraft2d(c, p, u, { v -> sx(v) }, { v -> sy(v) })
+    }
+
+    // ------------------------------------------------------------------ DESSINS 2D : polyligne, arc, hachure, étiquette
+    private fun dessinPath(pts: List<Pair<Float, Float>>, close: Boolean, sx: (Float) -> Float, sy: (Float) -> Float) = Path().apply {
+        pts.forEachIndexed { i, q -> if (i == 0) moveTo(sx(q.first), sy(q.second)) else lineTo(sx(q.first), sy(q.second)) }
+        if (close) close()
+    }
+
+    /** Hachures (hatches = true : sous les murs) ou traits (polylignes et arcs : au-dessus) du niveau affiché. */
+    private fun drawDessins(c: Canvas, p: Project, lvl: Int, u: Float, s: Float, sels: List<Sel>, sx: (Float) -> Float, sy: (Float) -> Float, hatches: Boolean) {
+        val hi = paint(0xFF1E88E5.toInt(), Paint.Style.STROKE, 3.5f * u)
+        for (d in p.drawings) {
+            if (d.lv != lvl || (d.kind == DKind.HATCH) != hatches) continue
+            val pts = dessinPts(d)
+            if (pts.size < 2) continue
+            val chosen = Sel.G(d.id) in sels
+            val lw = max(d.width * u, 1.2f)
+            val lp = paint(d.color, Paint.Style.STROKE, lw).apply {
+                strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND
+                if (d.dash) pathEffect = DashPathEffect(floatArrayOf(lw * 5f, lw * 3.5f), 0f)
+            }
+            if (d.kind == DKind.HATCH) {
+                if (pts.size < 3) continue
+                val path = dessinPath(pts, true, sx, sy)
+                if (d.fill != 0) c.drawPath(path, paint(d.fill))
+                val x0 = pts.minOf { sx(it.first) }; val x1 = pts.maxOf { sx(it.first) }
+                val y0 = pts.minOf { sy(it.second) }; val y1 = pts.maxOf { sy(it.second) }
+                val step = max(d.spacing * s, 6f * u)                     // jamais plus serré que 6 points à l'écran
+                val hp = paint(d.color, Paint.Style.STROKE, max(1.2f * u, 1f))
+                c.save(); c.clipPath(path)
+                val hh = y1 - y0
+                val st = d.hatch
+                if (st == HatchStyle.DIAG || st == HatchStyle.CROSS) {
+                    var xx = x0 - hh
+                    while (xx <= x1) { c.drawLine(xx, y1, xx + hh, y0, hp); xx += step * 1.4142f }
+                }
+                if (st == HatchStyle.CROSS) {
+                    var xx = x0 - hh
+                    while (xx <= x1) { c.drawLine(xx, y0, xx + hh, y1, hp); xx += step * 1.4142f }
+                }
+                if (st == HatchStyle.HORIZ) { var yy = y0 + step / 2; while (yy <= y1) { c.drawLine(x0, yy, x1, yy, hp); yy += step } }
+                if (st == HatchStyle.VERT) { var xx = x0 + step / 2; while (xx <= x1) { c.drawLine(xx, y0, xx, y1, hp); xx += step } }
+                if (st == HatchStyle.DOTS) {
+                    val dp = paint(d.color); val rr = max(1.6f * u, 1.4f)
+                    var yy = y0 + step / 2
+                    while (yy <= y1) { var xx = x0 + step / 2; while (xx <= x1) { c.drawCircle(xx, yy, rr, dp); xx += step }; yy += step }
+                }
+                c.restore()
+                c.drawPath(path, lp)
+                if (chosen) c.drawPath(path, hi)
+            } else {
+                val path = dessinPath(pts, d.closed, sx, sy)
+                c.drawPath(path, lp)
+                if (chosen) {
+                    c.drawPath(path, hi)
+                    // les points qui définissent le dessin
+                    val ring = paint(0xFF1E88E5.toInt(), Paint.Style.STROKE, max(2.5f * u, 2f)); val dot = paint(Color.WHITE)
+                    for (q in d.pts) { c.drawCircle(sx(q.first), sy(q.second), max(7f * u, 6f), dot); c.drawCircle(sx(q.first), sy(q.second), max(7f * u, 6f), ring) }
+                }
+            }
+        }
+    }
+
+    /** Trait d'une étiquette : du bord du texte jusqu'à la pointe, avec une petite flèche. Coordonnées en points d'écran. */
+    private fun drawLeader(c: Canvas, t: Texte, s: Float, u: Float, cx: Float, cy: Float, tx: Float, ty: Float, alpha: Int) {
+        val b = textBox(t)
+        val r = -Math.toRadians(t.rot.toDouble())
+        val dx = tx - cx; val dy = ty - cy
+        // le même vecteur, dans le repère du texte (sans rotation)
+        val lx = dx * cos(r).toFloat() - dy * sin(r).toFloat()
+        val ly = dx * sin(r).toFloat() + dy * cos(r).toFloat()
+        val hw = b[0] * s / 2 + 5f * u; val hh = b[1] * s / 2 + 3f * u
+        val ax = abs(lx).coerceAtLeast(1e-3f); val ay = abs(ly).coerceAtLeast(1e-3f)
+        val k = min(hw / ax, hh / ay)
+        if (k >= 1f) return                                      // la pointe est sous le texte : rien à relier
+        val sx0 = cx + dx * k; val sy0 = cy + dy * k
+        val len = hypot(tx - sx0, ty - sy0)
+        if (len < 2f) return
+        val col = Color.argb(alpha * Color.alpha(t.color) / 255, Color.red(t.color), Color.green(t.color), Color.blue(t.color))
+        val lp = paint(col, Paint.Style.STROKE, max(1.8f * u, 1.5f)).apply { strokeCap = Paint.Cap.ROUND }
+        c.drawLine(sx0, sy0, tx, ty, lp)
+        val ux = (tx - sx0) / len; val uy = (ty - sy0) / len
+        val ah = max(11f * u, 8f)
+        val head = Path().apply {
+            moveTo(tx, ty)
+            lineTo(tx - ux * ah + (-uy) * ah * 0.38f, ty - uy * ah + ux * ah * 0.38f)
+            lineTo(tx - ux * ah - (-uy) * ah * 0.38f, ty - uy * ah - ux * ah * 0.38f)
+            close()
+        }
+        c.drawPath(head, paint(col))
+    }
+
+    /** Ce que l'on est en train de dessiner : points posés, trait provisoire, pointe d'étiquette. */
+    private fun drawDraft2d(c: Canvas, p: Project, u: Float, sx: (Float) -> Float, sy: (Float) -> Float) {
+        val tip = p.drawTip
+        val pts = p.drawPts
+        if (tip == null && pts.isEmpty()) return
+        val blue = 0xFF1E88E5.toInt()
+        val lp = paint(blue, Paint.Style.STROKE, max(2.5f * u, 2f)).apply { pathEffect = DashPathEffect(floatArrayOf(10f * u, 7f * u), 0f) }
+        val dot = paint(Color.WHITE); val ring = paint(blue, Paint.Style.STROKE, max(3f * u, 2.5f)); val r0 = max(8f * u, 7f)
+        if (tip != null) {
+            c.drawCircle(sx(tip.first), sy(tip.second), r0, dot); c.drawCircle(sx(tip.first), sy(tip.second), r0, ring)
+            c.drawCircle(sx(tip.first), sy(tip.second), r0 * 0.35f, paint(blue))
+        }
+        if (pts.isEmpty()) return
+        if (p.drawMode == 1 && pts.size == 2) {
+            // arc : on voit déjà le départ et le passage
+            c.drawPath(dessinPath(pts, false, sx, sy), lp)
+        } else if (pts.size >= 2) {
+            c.drawPath(dessinPath(pts, p.drawMode == 2, sx, sy), lp)
+        }
+        for ((i, q) in pts.withIndex()) {
+            val first = i == 0 && pts.size >= 3 && p.drawMode != 1
+            val rr = if (first) r0 * 1.3f else r0
+            c.drawCircle(sx(q.first), sy(q.second), rr, dot); c.drawCircle(sx(q.first), sy(q.second), rr, ring)
+        }
     }
 
     /**
