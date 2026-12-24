@@ -68,6 +68,21 @@ object Store {
         return name
     }
 
+    private fun libFile(ctx: Context): File = File(ctx.filesDir, "bibliotheque.json")
+
+    /** Charge « Mes objets » (la bibliothèque personnelle, commune à tous les projets). Un fichier absent ou abîmé donne une bibliothèque vide. */
+    fun loadLibrary(ctx: Context) {
+        try {
+            val f = libFile(ctx)
+            if (f.exists()) Library.fromJson(f.readText()) else Library.items.clear()
+        } catch (e: Exception) { Library.items.clear() }
+    }
+
+    /** Enregistre « Mes objets » sans jamais abîmer la version précédente. */
+    fun saveLibrary(ctx: Context) {
+        try { ecrireSur(libFile(ctx), Library.toJson()) } catch (e: Exception) { }
+    }
+
     /** Message à montrer à la personne après l'ouverture d'un projet (null = tout s'est bien passé). */
     var note: String? = null
 

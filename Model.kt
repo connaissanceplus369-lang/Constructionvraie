@@ -9,6 +9,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 enum class OType { DOOR, WINDOW }
+/** Fonctionnement d'une porte ou d'une fenêtre : un battant, deux battants, coulissant ou fixe (fenêtre seulement). */
+enum class OKind(val label: String) { BATTANT("Battant"), DOUBLE("Double (2 battants)"), COULISSANT("Coulissant"), FIXE("Fixe") }
 enum class OShape(val label: String) { RECT("Rectangulaire"), ARCH("Cintrée (voûtée)"), ROUND("Ronde") }
 enum class Tool(val label: String) {
     SELECT("Sélection"), MOVE("Déplacer"), PAN("Vue"), WALL("Mur"), SLAB("Dalle"), SURFACE("Gazon/Tapis"),
@@ -49,14 +51,20 @@ val ROOF_MATS = listOf(Mat.TUILE, Mat.ARDOISE, Mat.TOLE, Mat.BAC_ACIER, Mat.BETO
 val FRAME_MATS = listOf(Mat.BOIS, Mat.PVC, Mat.ALU, Mat.ACIER)
 
 /** Dimensions courantes (normes usuelles, en m) pour les portes et fenêtres. */
-class StdOpening(val label: String, val type: OType, val w: Float, val h: Float, val sill: Float, val shape: OShape = OShape.RECT)
+class StdOpening(val label: String, val type: OType, val w: Float, val h: Float, val sill: Float, val shape: OShape = OShape.RECT, val kind: OKind = OKind.BATTANT)
 val STD_OPENINGS = listOf(
     StdOpening("Porte int. 83×204", OType.DOOR, 0.83f, 2.04f, 0f), StdOpening("Porte SDB/WC 73×204", OType.DOOR, 0.73f, 2.04f, 0f),
     StdOpening("Porte d'entrée 90×215", OType.DOOR, 0.90f, 2.15f, 0f), StdOpening("Porte cintrée 90×230", OType.DOOR, 0.90f, 2.30f, 0f, OShape.ARCH),
     StdOpening("Porte-fenêtre 120×215", OType.WINDOW, 1.20f, 2.15f, 0f), StdOpening("Baie vitrée 240×215", OType.WINDOW, 2.40f, 2.15f, 0f),
     StdOpening("Fenêtre 60×60 (WC)", OType.WINDOW, 0.60f, 0.60f, 1.40f), StdOpening("Fenêtre 90×105", OType.WINDOW, 0.90f, 1.05f, 0.95f),
     StdOpening("Fenêtre 120×120", OType.WINDOW, 1.20f, 1.20f, 0.90f), StdOpening("Fenêtre 140×135", OType.WINDOW, 1.40f, 1.35f, 0.90f),
-    StdOpening("Fenêtre cintrée 90×140", OType.WINDOW, 0.90f, 1.40f, 0.90f, OShape.ARCH), StdOpening("Fenêtre ronde Ø60", OType.WINDOW, 0.60f, 0.60f, 1.50f, OShape.ROUND)
+    StdOpening("Fenêtre cintrée 90×140", OType.WINDOW, 0.90f, 1.40f, 0.90f, OShape.ARCH), StdOpening("Fenêtre ronde Ø60", OType.WINDOW, 0.60f, 0.60f, 1.50f, OShape.ROUND),
+    StdOpening("Porte double 160×215", OType.DOOR, 1.60f, 2.15f, 0f, OShape.RECT, OKind.DOUBLE),
+    StdOpening("Porte coulissante 200×215", OType.DOOR, 2.00f, 2.15f, 0f, OShape.RECT, OKind.COULISSANT),
+    StdOpening("Fenêtre double 140×135", OType.WINDOW, 1.40f, 1.35f, 0.90f, OShape.RECT, OKind.DOUBLE),
+    StdOpening("Fenêtre coulissante 180×120", OType.WINDOW, 1.80f, 1.20f, 0.90f, OShape.RECT, OKind.COULISSANT),
+    StdOpening("Baie coulissante 300×215", OType.WINDOW, 3.00f, 2.15f, 0f, OShape.RECT, OKind.COULISSANT),
+    StdOpening("Fenêtre fixe 100×100", OType.WINDOW, 1.00f, 1.00f, 1.00f, OShape.RECT, OKind.FIXE)
 )
 val SURF_MATS = listOf(Mat.GAZON, Mat.TAPIS, Mat.CARRELAGE, Mat.PARQUET, Mat.GRAVIER, Mat.PAVES, Mat.EAU, Mat.BETON)
 
@@ -70,11 +78,12 @@ val SURF_PRESETS = listOf(
 )
 
 enum class DecoCat(val label: String) {
-    SALON("Salon"), CHAMBRE("Chambre"), CUISINE("Cuisine"), BAIN("Salle d'eau"), JARDIN("Jardin"), EXT("Extérieur")
+    SALON("Salon"), CHAMBRE("Chambre"), CUISINE("Cuisine"), BAIN("Salle d'eau"), JARDIN("Jardin"), EXT("Extérieur"),
+    VEH("Véhicules"), LUM("Luminaires"), TOIT("Toit"), MINE("Mes objets")
 }
 
 /** Objets de décoration : nom, icône (plan 2D), catégorie, dimensions par défaut (m), rond ou non. */
-enum class DecoType(val label: String, val icon: String, val cat: DecoCat, val w: Float, val d: Float, val h: Float, val round: Boolean = false) {
+enum class DecoType(val label: String, val icon: String, val cat: DecoCat, val w: Float, val d: Float, val h: Float, val round: Boolean = false, val z: Float = 0f) {
     SOFA("Canapé", "🛋", DecoCat.SALON, 2.0f, 0.9f, 0.85f),
     ARMCHAIR("Fauteuil", "💺", DecoCat.SALON, 0.85f, 0.85f, 0.85f),
     COFFEE_TABLE("Table basse", "▭", DecoCat.SALON, 1.0f, 0.6f, 0.4f),
@@ -101,15 +110,85 @@ enum class DecoType(val label: String, val icon: String, val cat: DecoCat, val w
     HEDGE("Haie", "🌿", DecoCat.JARDIN, 2.0f, 0.6f, 1.2f),
     FLOWERS("Massif de fleurs", "🌷", DecoCat.JARDIN, 1.5f, 0.8f, 0.3f),
     POT("Pot de fleurs", "🌷", DecoCat.JARDIN, 0.4f, 0.4f, 0.5f, true),
-    CAR("Voiture", "🚗", DecoCat.EXT, 4.5f, 1.8f, 1.5f),
     PARASOL("Parasol", "⛱", DecoCat.EXT, 2.0f, 2.0f, 2.4f, true),
     LOUNGER("Transat", "🏖", DecoCat.EXT, 0.7f, 1.9f, 0.45f),
     BBQ("Barbecue", "🍖", DecoCat.EXT, 0.9f, 0.5f, 0.9f),
     TABLE_EXT("Table de jardin", "🍽", DecoCat.EXT, 1.4f, 0.9f, 0.75f),
-    LAMP("Lampadaire", "💡", DecoCat.EXT, 0.3f, 0.3f, 2.0f, true)
+    ESC_JARDIN("Escalier de jardin", "🪜", DecoCat.EXT, 1.2f, 1.2f, 0.6f),
+    ESC_PERRON("Perron décoratif", "🪜", DecoCat.EXT, 2.4f, 1.0f, 0.45f),
+    ESC_ROND("Marches rondes", "🪜", DecoCat.EXT, 1.4f, 1.4f, 0.45f, true),
+    ESC_COLIMACON("Escalier décoratif en colimaçon", "🌀", DecoCat.EXT, 1.6f, 1.6f, 2.8f, true),
+    BORNE("Borne lumineuse", "🔦", DecoCat.EXT, 0.2f, 0.2f, 0.6f, true),
+    CAR("Voiture", "🚗", DecoCat.VEH, 4.5f, 1.8f, 1.5f),
+    VAN("Camionnette", "🚐", DecoCat.VEH, 5.2f, 2.0f, 2.1f),
+    PICKUP("Pick-up", "🛻", DecoCat.VEH, 5.3f, 1.9f, 1.8f),
+    TRUCK("Camion", "🚚", DecoCat.VEH, 8.0f, 2.5f, 3.2f),
+    MOTO("Moto", "🏍", DecoCat.VEH, 2.1f, 0.8f, 1.2f),
+    BIKE("Vélo", "🚲", DecoCat.VEH, 1.8f, 0.6f, 1.1f),
+    LAMP("Lampadaire", "💡", DecoCat.LUM, 0.3f, 0.3f, 2.0f, true),
+    FLOORLAMP("Lampe sur pied", "💡", DecoCat.LUM, 0.4f, 0.4f, 1.6f, true),
+    TABLELAMP("Lampe de table", "🕯", DecoCat.LUM, 0.25f, 0.25f, 0.45f, true),
+    PENDANT("Suspension", "💡", DecoCat.LUM, 0.55f, 0.55f, 0.9f, true, 1.6f),
+    CEILING("Plafonnier", "⚪", DecoCat.LUM, 0.5f, 0.5f, 0.1f, true, 2.4f),
+    WALLLIGHT("Applique murale", "💡", DecoCat.LUM, 0.2f, 0.12f, 0.25f, false, 1.8f),
+    ROOF_WIN("Fenêtre de toit", "▦", DecoCat.TOIT, 0.78f, 1.18f, 0.10f),
+    CUSTOM("Objet personnel", "◼", DecoCat.MINE, 1.0f, 1.0f, 1.0f)
 }
 
-data class Deco(val id: Long, val type: DecoType, val x: Float, val y: Float, val w: Float, val d: Float, val h: Float, val rot: Float = 0f, val tint: Int = -1, val lv: Int = 0)
+/** Objet posé sur le plan. z : hauteur de pose au-dessus du sol (lampe suspendue, applique…) ; name : nom choisi (vide = nom du type) ; shape : forme d'un objet personnel (0 bloc, 1 cylindre, 2 table). */
+data class Deco(val id: Long, val type: DecoType, val x: Float, val y: Float, val w: Float, val d: Float, val h: Float, val rot: Float = 0f, val tint: Int = -1, val lv: Int = 0,
+                val z: Float = 0f, val name: String = "", val shape: Int = 0) {
+    val label: String get() = name.ifEmpty { type.label }
+    val isRound: Boolean get() = if (type == DecoType.CUSTOM) shape == 1 else type.round
+}
+
+/** Un objet de la bibliothèque personnelle : un modèle (type), ses dimensions, sa forme et sa couleur. Enregistré une fois, utilisable dans tous les projets. */
+data class LibItem(val name: String, val type: DecoType, val w: Float, val d: Float, val h: Float, val shape: Int = 0, val tint: Int = -1, val z: Float = 0f)
+
+val CUSTOM_SHAPES = listOf("Bloc", "Cylindre", "Table")
+
+/** La bibliothèque personnelle de l'utilisateur (« Mes objets »). Le fichier est géré par Store. */
+object Library {
+    val items = mutableStateListOf<LibItem>()
+
+    fun toJson(): String {
+        val a = JSONArray()
+        for (it in items) {
+            val o = JSONObject()
+            o.put("name", it.name); o.put("type", it.type.name)
+            o.put("w", it.w.toDouble()); o.put("d", it.d.toDouble()); o.put("h", it.h.toDouble())
+            o.put("shape", it.shape); o.put("tint", it.tint); o.put("z", it.z.toDouble())
+            a.put(o)
+        }
+        val root = JSONObject(); root.put("version", 1); root.put("objets", a)
+        return root.toString()
+    }
+
+    /** Remplace le contenu par celui du texte ; un objet abîmé est ignoré, un texte illisible laisse la bibliothèque vide. */
+    fun fromJson(txt: String) {
+        items.clear()
+        try {
+            val a = JSONObject(txt).optJSONArray("objets") ?: return
+            for (i in 0 until a.length()) {
+                try {
+                    val o = a.getJSONObject(i)
+                    val t = enumValueOf<DecoType>(o.getString("type"))
+                    val nm = o.optString("name", "").trim()
+                    if (nm.isEmpty()) continue
+                    items.add(LibItem(nm, t, o.fl("w", t.w).coerceIn(0.05f, 30f), o.fl("d", t.d).coerceIn(0.05f, 30f), o.fl("h", t.h).coerceIn(0.02f, 20f),
+                        o.optInt("shape", 0).coerceIn(0, 2), o.tn("tint"), o.fl("z", t.z)))
+                } catch (e: Exception) { }
+            }
+        } catch (e: Exception) { items.clear() }
+    }
+
+    /** Ajoute un objet (ou remplace celui qui porte le même nom). */
+    fun add(it: LibItem) {
+        val i = items.indexOfFirst { x -> x.name.equals(it.name, ignoreCase = true) }
+        if (i >= 0) items[i] = it else items.add(it)
+    }
+    fun remove(name: String) { items.removeAll { it.name == name } }
+}
 /** Polices d'écriture proposées pour les textes (noms de familles de polices du téléphone). */
 enum class Police(val label: String, val family: String) {
     SANS("Moderne", "sans-serif"), SERIF("Classique", "serif"), MONO("Technique", "monospace"), CURSIVE("Écriture", "cursive"),
@@ -263,7 +342,7 @@ data class Wall(
 data class Opening(
     val id: Long, val wallId: Long, val t: Float, val type: OType,
     val w: Float, val sill: Float, val h: Float, val mat: Mat, val tint: Int = -1, val shape: OShape = OShape.RECT,
-    val flipSide: Boolean = false, val flipHinge: Boolean = false
+    val flipSide: Boolean = false, val flipHinge: Boolean = false, val kind: OKind = OKind.BATTANT
 )
 
 data class Poteau(val id: Long, val x: Float, val y: Float, val size: Float = 0.3f, val depth: Float = 0.3f, val round: Boolean = false, val h: Float = 2.5f, val mat: Mat = Mat.BETON, val tint: Int = -1, val lv: Int = 0)
@@ -411,6 +490,12 @@ class Project {
     var tplEntry by mutableStateOf(stairDefaults(StairKind.ENTRY))
     var tplSurf by mutableStateOf(Slab(0, emptyList(), z = 0f, t = 0.04f, mat = Mat.GAZON, name = "Gazon"))
     var tplDeco by mutableStateOf(DecoType.SOFA)
+    /** Objet de « Mes objets » choisi pour la prochaine pose (null = objet standard tplDeco). */
+    var tplLib by mutableStateOf<LibItem?>(null)
+    /** Pose d'une fenêtre : 0 sur un mur, 1 à l'angle de deux murs, 2 dans le toit. */
+    var winPose by mutableStateOf(0)
+    /** Taille de la prochaine fenêtre de toit (largeur, longueur en m). */
+    var roofWin by mutableStateOf(0.78f to 1.18f)
     var roof by mutableStateOf(Roof())
     var style by mutableStateOf(HouseStyle.MODERN)
     var multi by mutableStateOf<List<Sel>>(emptyList())
@@ -546,10 +631,40 @@ class Project {
     fun updateOpening(o: Opening) { val i = openings.indexOfFirst { it.id == o.id }; if (i >= 0) openings[i] = o }
     fun updateColumn(c: Poteau) { val i = columns.indexOfFirst { it.id == c.id }; if (i >= 0) columns[i] = c }
     fun addSurface(pts: List<Pair<Float, Float>>) { snapshot(); val id = nextId++; slabs.add(tplSurf.copy(id = id, pts = pts, lv = level)); sel = Sel.S(id) }
-    fun addDeco(x: Float, y: Float) {
-        val (sx, sy) = snap(x, y); snapshot()
-        val id = nextId++; val t = tplDeco
-        decos.add(Deco(id, t, sx, sy, t.w, t.d, t.h, lv = level)); sel = Sel.D(id)
+    /** Étage le plus haut (visible) qui porte des murs : c'est là que s'appuie le toit. */
+    fun topWallLevel(): Int = walls.filter { it.lv <= viewTo }.maxOfOrNull { it.lv } ?: 0
+
+    /** Pose l'objet choisi en (x, y). Renvoie un message si la pose est refusée (fenêtre de toit sans toit, par exemple). */
+    fun addDeco(x: Float, y: Float, forceType: DecoType? = null): String? {
+        val (sx, sy) = snap(x, y)
+        val li = if (forceType != null) null else tplLib
+        val t = forceType ?: li?.type ?: tplDeco
+        var rot = 0f
+        if (t == DecoType.ROOF_WIN) {
+            if (!roof.enabled || roof.type == RoofType.FLAT) return "Une fenêtre de toit se pose sur un toit à pente : activez-le d'abord dans l'onglet Toit"
+            if (walls.none { it.lv == level }) return "Dessinez d'abord les murs de la maison"
+            if (level != topWallLevel()) return "Passez au dernier étage (" + levelName(topWallLevel()) + ") pour poser une fenêtre de toit"
+            val b = levelBounds(level)
+            if (sx < b[0] - roof.overhang || sx > b[2] + roof.overhang || sy < b[1] - roof.overhang || sy > b[3] + roof.overhang)
+                return "Touchez l'intérieur du toit, au-dessus de la maison"
+            rot = if (roof.ridgeX) 0f else 90f
+        }
+        snapshot()
+        val id = nextId++
+        decos.add(
+            if (li != null) Deco(id, t, sx, sy, li.w, li.d, li.h, rot, li.tint, level, li.z, li.name, li.shape)
+            else if (t == DecoType.ROOF_WIN) Deco(id, t, sx, sy, roofWin.first, roofWin.second, t.h, rot, -1, level, 0f)
+            else Deco(id, t, sx, sy, t.w, t.d, t.h, 0f, -1, level, t.z)
+        )
+        sel = Sel.D(id)
+        return null
+    }
+
+    /** Rectangle (xmin, ymin, xmax, ymax) des murs d'un niveau. */
+    private fun levelBounds(lv: Int): FloatArray {
+        val ws = walls.filter { it.lv == lv }
+        if (ws.isEmpty()) return floatArrayOf(0f, 0f, 0f, 0f)
+        return floatArrayOf(ws.minOf { min(it.ax, it.bx) }, ws.minOf { min(it.ay, it.by) }, ws.maxOf { max(it.ax, it.bx) }, ws.maxOf { max(it.ay, it.by) })
     }
     fun updateDeco(d: Deco) { val i = decos.indexOfFirst { it.id == d.id }; if (i >= 0) decos[i] = d }
     fun duplicateDeco(id: Long) {
@@ -2018,6 +2133,7 @@ class Project {
             o.put("w", op.w.toDouble()); o.put("sill", op.sill.toDouble()); o.put("h", op.h.toDouble())
             o.put("mat", op.mat.name); o.put("tint", op.tint); o.put("shape", op.shape.name)
             o.put("flipSide", op.flipSide); o.put("flipHinge", op.flipHinge)
+            if (op.kind != OKind.BATTANT) o.put("kind", op.kind.name)
             oa.put(o)
         }
         root.put("openings", oa)
@@ -2048,6 +2164,9 @@ class Project {
             o.put("id", dc.id); o.put("type", dc.type.name); o.put("x", dc.x.toDouble()); o.put("y", dc.y.toDouble())
             o.put("w", dc.w.toDouble()); o.put("d", dc.d.toDouble()); o.put("h", dc.h.toDouble()); o.put("rot", dc.rot.toDouble()); o.put("tint", dc.tint)
             if (dc.lv != 0) o.put("lv", dc.lv)
+            if (dc.z != 0f) o.put("z", dc.z.toDouble())
+            if (dc.name.isNotEmpty()) o.put("name", dc.name)
+            if (dc.shape != 0) o.put("shape", dc.shape)
             da.put(o)
         }
         root.put("decos", da)
@@ -2139,7 +2258,7 @@ class Project {
                     id = o.getLong("id"), wallId = o.getLong("wallId"), t = o.fl("t", 0.5f), type = o.enm("type", OType.DOOR),
                     w = o.fl("w", 0.9f), sill = o.fl("sill", 0f), h = o.fl("h", 2.05f), mat = o.enm("mat", Mat.BOIS), tint = o.tn("tint"),
                     shape = o.enm("shape", OShape.RECT),
-                    flipSide = o.optBoolean("flipSide", false), flipHinge = o.optBoolean("flipHinge", false)))
+                    flipSide = o.optBoolean("flipSide", false), flipHinge = o.optBoolean("flipHinge", false), kind = o.enm("kind", OKind.BATTANT)))
                 maxId = max(maxId, o.getLong("id"))
             }
         }
@@ -2171,7 +2290,8 @@ class Project {
                 val t = o.enm("type", DecoType.SOFA)
                 decos.add(Deco(
                     id = o.getLong("id"), type = t, x = o.fl("x", 0f), y = o.fl("y", 0f),
-                    w = o.fl("w", t.w), d = o.fl("d", t.d), h = o.fl("h", t.h), rot = o.fl("rot", 0f), tint = o.tn("tint"), lv = o.optInt("lv", 0)))
+                    w = o.fl("w", t.w), d = o.fl("d", t.d), h = o.fl("h", t.h), rot = o.fl("rot", 0f), tint = o.tn("tint"), lv = o.optInt("lv", 0),
+                    z = o.fl("z", t.z), name = o.optString("name", ""), shape = o.optInt("shape", 0).coerceIn(0, 2)))
                 maxId = max(maxId, o.getLong("id"))
             }
         }
@@ -2268,6 +2388,39 @@ class Project {
         openings.add(tpl.copy(id = id, wallId = wl.id, t = t.coerceIn(half, 1 - half)))
         sel = Sel.O(id)
         return true
+    }
+
+    /**
+     * Fenêtre d'angle : touchez près d'un coin où deux murs se rejoignent. Une fenêtre est posée sur chacun des deux murs,
+     * collée au coin (il ne reste que l'épaisseur du poteau d'angle). Renvoie le message à montrer.
+     */
+    fun addCornerWindow(x: Float, y: Float): String {
+        val js = joints()
+        var best: Joint? = null; var bd = 0.9f
+        for (j in js) { val d = hypot(x - j.x, y - j.y); if (d < bd) { bd = d; best = j } }
+        val j = best ?: return "Touchez près d'un angle où deux murs se rejoignent"
+        val wa = walls.firstOrNull { it.id == j.idA } ?: return "Touchez près d'un angle où deux murs se rejoignent"
+        val wb = walls.firstOrNull { it.id == j.idB } ?: return "Touchez près d'un angle où deux murs se rejoignent"
+        val ang = Math.toRadians(j.angle.toDouble())
+        if (j.angle < 30f || j.angle > 150f) return "Ces deux murs sont presque alignés : ce n'est pas un angle"
+        val sn = abs(sin(ang)).toFloat().coerceAtLeast(0.2f); val tn = abs(tan(ang)).toFloat().coerceAtLeast(0.2f)
+        // distance du coin, le long du mur w, où les deux faces de l'autre mur sont dégagées (+ 4 cm de jeu)
+        fun gapOn(w: Wall, other: Wall) = other.t / 2f / sn + w.t / 2f / tn + 0.04f
+        val tpl = tplWin
+        val ga = gapOn(wa, wb); val gb = gapOn(wb, wa)
+        val wA = min(tpl.w, wa.len - ga - 0.15f); val wB = min(tpl.w, wb.len - gb - 0.15f)
+        if (wA < 0.4f || wB < 0.4f) return "Un des deux murs est trop court pour une fenêtre d'angle"
+        fun tFor(w: Wall, gap: Float, width: Float): Float {
+            val atStart = hypot(w.ax - j.x, w.ay - j.y) < 0.02f
+            val c = (gap + width / 2f) / w.len
+            return if (atStart) c else 1f - c
+        }
+        snapshot()
+        val ia = nextId++; val ib = nextId++
+        openings.add(tpl.copy(id = ia, wallId = wa.id, t = tFor(wa, ga, wA), w = wA, type = OType.WINDOW))
+        openings.add(tpl.copy(id = ib, wallId = wb.id, t = tFor(wb, gb, wB), w = wB, type = OType.WINDOW))
+        sel = Sel.O(ia)
+        return "Fenêtre d'angle posée : une fenêtre sur chaque mur, collées à l'angle"
     }
 
     private fun opCenter(op: Opening): Pair<Float, Float>? {

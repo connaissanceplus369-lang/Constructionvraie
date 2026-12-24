@@ -164,36 +164,72 @@ object Render {
             }
             val fw = 0.05f
             val jambFill = paint(0xFFB0BEC5.toInt())
-            if (o.type == OType.DOOR) {
-                // dormant : deux montants
-                for (s0 in listOf(0f, o.w - fw)) { c.drawPath(quad(box(s0, s0 + fw, -hn, hn)), jambFill); c.drawPath(quad(box(s0, s0 + fw, -hn, hn)), darkP) }
-                val side = if (o.flipSide) -1f else 1f
-                val pivotS = if (o.flipHinge) o.w - fw else fw
-                val len = (o.w - 2 * fw).coerceAtLeast(0.2f)
-                // vantail ouvert à 90°
-                val leaf = box(pivotS - 0.02f, pivotS + 0.02f, 0f, side * len)
-                c.drawPath(quad(leaf), paint(0xFFE0C9A0.toInt())); c.drawPath(quad(leaf), darkP)
-                // arc de débattement : du vantail fermé vers le vantail ouvert
+            // double battant et coulissant n'existent qu'en rectangle ; une forme cintrée ou ronde reste à un battant
+            val kind = if (o.shape == OShape.RECT) o.kind else OKind.BATTANT
+            val iw = o.w - 2 * fw
+            val side = if (o.flipSide) -1f else 1f
+            /** Vantail ouvert à 90° autour d'un pivot, avec son arc de débattement (dashed = trait pointillé léger pour les fenêtres). */
+            fun swing(pivotS: Float, hingeAtB: Boolean, len: Float, fill: Int, dashed: Boolean) {
+                val lf = box(pivotS - 0.02f, pivotS + 0.02f, 0f, side * len)
+                c.drawPath(quad(lf), paint(fill)); c.drawPath(quad(lf), darkP)
                 val pv = lp(pivotS, 0f)
-                val closed = floatArrayOf(if (o.flipHinge) -dx else dx, if (o.flipHinge) -dy else dy)
+                val closed = floatArrayOf(if (hingeAtB) -dx else dx, if (hingeAtB) -dy else dy)
                 val open = floatArrayOf(-dy * side, dx * side)
                 val sweep = if (closed[0] * open[1] - closed[1] * open[0] > 0f) 90f else -90f
                 val r = len * s
+                val lpnt = if (dashed) paint(0xFF1E88E5.toInt(), Paint.Style.STROKE, 1.6f * u).apply { pathEffect = DashPathEffect(floatArrayOf(7f * u, 5f * u), 0f) } else line
                 c.drawArc(RectF(sx(pv[0]) - r, sy(pv[1]) - r, sx(pv[0]) + r, sy(pv[1]) + r),
-                    Math.toDegrees(atan2(closed[1].toDouble(), closed[0].toDouble())).toFloat(), sweep, false, line)
+                    Math.toDegrees(atan2(closed[1].toDouble(), closed[0].toDouble())).toFloat(), sweep, false, lpnt)
+            }
+            /** Deux panneaux qui se croisent sur deux rails, avec la flèche du sens de glissement. */
+            fun sliding(fill: Int, arrowCol: Int) {
+                val ov = 0.06f
+                val half = (iw + ov) / 2
+                val p1 = box(fw, fw + half, -hn * 0.55f, -hn * 0.12f)
+                val p2 = box(o.w - fw - half, o.w - fw, hn * 0.12f, hn * 0.55f)
+                for (pp in listOf(p1, p2)) { c.drawPath(quad(pp), paint(fill)); c.drawPath(quad(pp), darkP) }
+                val ap = paint(arrowCol, Paint.Style.STROKE, 2f * u)
+                val ta = hn + 0.09f
+                val a0 = lp(fw + iw * 0.3f, ta * side); val a1 = lp(fw + iw * 0.7f, ta * side)
+                c.drawLine(sx(a0[0]), sy(a0[1]), sx(a1[0]), sy(a1[1]), ap)
+                for (sgn in listOf(-1f, 1f)) {
+                    val h = lp(fw + iw * 0.7f - 0.09f, (ta + sgn * 0.05f) * side)
+                    c.drawLine(sx(a1[0]), sy(a1[1]), sx(h[0]), sy(h[1]), ap)
+                }
+            }
+            if (o.type == OType.DOOR) {
+                // dormant : deux montants
+                for (s0 in listOf(0f, o.w - fw)) { c.drawPath(quad(box(s0, s0 + fw, -hn, hn)), jambFill); c.drawPath(quad(box(s0, s0 + fw, -hn, hn)), darkP) }
+                val doorFill = 0xFFE0C9A0.toInt()
+                when (kind) {
+                    OKind.DOUBLE -> {
+                        val len = (iw / 2f).coerceAtLeast(0.2f)
+                        swing(fw, false, len, doorFill, false); swing(o.w - fw, true, len, doorFill, false)
+                    }
+                    OKind.COULISSANT -> sliding(doorFill, 0xFF455A64.toInt())
+                    else -> swing(if (o.flipHinge) o.w - fw else fw, o.flipHinge, (o.w - 2 * fw).coerceAtLeast(0.2f), doorFill, false)
+                }
             } else {
-                // fenêtre : cadre, deux traits de vitrage, ouvrants
+                // fenêtre : cadre, vitrage, ouvrants
                 c.drawPath(quad(box(0f, o.w, -hn, hn)), darkP)
                 for (s0 in listOf(0f, o.w - fw)) { c.drawPath(quad(box(s0, s0 + fw, -hn, hn)), jambFill); c.drawPath(quad(box(s0, s0 + fw, -hn, hn)), darkP) }
-                for (tt in listOf(-hn / 3, hn / 3)) {
-                    val a = lp(fw, tt); val b = lp(o.w - fw, tt)
-                    c.drawLine(sx(a[0]), sy(a[1]), sx(b[0]), sy(b[1]), line)
-                }
-                val iw = o.w - 2 * fw
-                val nS = when { iw < 0.7f -> 1; iw < 1.9f -> 2; iw < 3.0f -> 3; else -> 4 }
-                for (k in 1 until nS) {
-                    val a = lp(fw + iw * k / nS, -hn / 2); val b = lp(fw + iw * k / nS, hn / 2)
-                    c.drawLine(sx(a[0]), sy(a[1]), sx(b[0]), sy(b[1]), darkP)
+                if (kind == OKind.COULISSANT) {
+                    sliding(0xFFBBDEFB.toInt(), 0xFF1E88E5.toInt())
+                } else {
+                    for (tt in listOf(-hn / 3, hn / 3)) {
+                        val a = lp(fw, tt); val b = lp(o.w - fw, tt)
+                        c.drawLine(sx(a[0]), sy(a[1]), sx(b[0]), sy(b[1]), line)
+                    }
+                    val nS = when (kind) { OKind.FIXE -> 1; OKind.DOUBLE -> 2; else -> when { iw < 0.7f -> 1; iw < 1.9f -> 2; iw < 3.0f -> 3; else -> 4 } }
+                    for (k in 1 until nS) {
+                        val a = lp(fw + iw * k / nS, -hn / 2); val b = lp(fw + iw * k / nS, hn / 2)
+                        c.drawLine(sx(a[0]), sy(a[1]), sx(b[0]), sy(b[1]), darkP)
+                    }
+                    if (kind == OKind.DOUBLE) {
+                        // les deux battants s'ouvrent : leur débattement est montré en pointillé léger
+                        val len = (iw / 2f).coerceAtLeast(0.15f)
+                        swing(fw, false, len, 0xFFE3F2FD.toInt(), true); swing(o.w - fw, true, len, 0xFFE3F2FD.toInt(), true)
+                    }
                 }
             }
             if (Sel.O(o.id) in sels) c.drawPath(quad(gap), hi)
@@ -277,10 +313,15 @@ object Render {
             val rect = RectF(-rw, -rd, rw, rd)
             val fill = paint(decoPlanColor(dc.type))
             val outline = paint(0xFF8D6E63.toInt(), Paint.Style.STROKE, 2f * u)
-            if (dc.type.round) { c.drawOval(rect, fill); c.drawOval(rect, outline) }
+            if (dc.isRound) { c.drawOval(rect, fill); c.drawOval(rect, outline) }
             else { c.drawRoundRect(rect, 6f * u, 6f * u, fill); c.drawRoundRect(rect, 6f * u, 6f * u, outline) }
             val ip = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = (min(rw, rd) * 1.2f).coerceIn(14f * u, 70f * u); textAlign = Paint.Align.CENTER }
-            c.drawText(dc.type.icon, 0f, ip.textSize * 0.35f, ip)
+            c.drawText(if (dc.type == DecoType.CUSTOM) (if (dc.shape == 1) "●" else if (dc.shape == 2) "╤" else "◼") else dc.type.icon, 0f, ip.textSize * 0.35f, ip)
+            if (dc.type == DecoType.ROOF_WIN) {
+                // une croix légère montre le vitrage et le trait fort la ligne de pente
+                val cp = paint(0xFF1E88E5.toInt(), Paint.Style.STROKE, 1.4f * u)
+                c.drawLine(-rw, -rd, rw, rd, cp); c.drawLine(rw, -rd, -rw, rd, cp)
+            }
             if (Sel.D(dc.id) in sels) c.drawRect(rect, hi)
             c.restore()
         }
@@ -323,19 +364,26 @@ object Render {
         val lt = max(24f * u, 20f)
         val tp = paint(0xFF455A64.toInt()).apply { textSize = lt; textAlign = Paint.Align.CENTER }
         val placed = ArrayList<RectF>()
-        // zones à ne pas recouvrir : le débattement de chaque porte (du côté où elle s'ouvre)
+        // zones à ne pas recouvrir : le débattement de chaque porte (du côté où elle s'ouvre), celui des fenêtres à deux battants
+        // et la flèche des coulissants
         val avoid = ArrayList<RectF>()
         for (o in p.openings) {
-            if (o.type != OType.DOOR) continue
+            val okd = if (o.shape == OShape.RECT) o.kind else OKind.BATTANT
+            val depth = when {
+                o.type == OType.DOOR -> o.w + 0.05f
+                okd == OKind.DOUBLE -> (o.w - 0.1f) / 2f + 0.05f
+                okd == OKind.COULISSANT -> 0.3f
+                else -> continue
+            }
             val ow = p.walls.firstOrNull { it.id == o.wallId } ?: continue
             if (ow.lv != lvl) continue
             val ol = ow.len.coerceAtLeast(1e-4f)
             val dx = (ow.bx - ow.ax) / ol; val dy = (ow.by - ow.ay) / ol
             val ocx = ow.ax + (ow.bx - ow.ax) * o.t; val ocy = ow.ay + (ow.by - ow.ay) * o.t
             val sd = if (o.flipSide) -1f else 1f
-            val hw = o.w / 2 + 0.05f; val sw = o.w + 0.05f
+            val hw = o.w / 2 + 0.05f
             val xs = ArrayList<Float>(); val ys = ArrayList<Float>()
-            for (a1 in floatArrayOf(-hw, hw)) for (a2 in floatArrayOf(-ow.t / 2, sd * sw)) {
+            for (a1 in floatArrayOf(-hw, hw)) for (a2 in floatArrayOf(-ow.t / 2, sd * depth)) {
                 xs.add(sx(ocx + dx * a1 - dy * a2)); ys.add(sy(ocy + dy * a1 + dx * a2))
             }
             avoid.add(RectF(xs.min(), ys.min(), xs.max(), ys.max()))
@@ -1102,18 +1150,22 @@ object Render {
     private fun decoPlanColor(t: DecoType): Int = when (t.cat) {
         DecoCat.SALON -> 0xFFD7CCC8.toInt(); DecoCat.CHAMBRE -> 0xFFE8DCC4.toInt(); DecoCat.CUISINE -> 0xFFEEEEEE.toInt()
         DecoCat.BAIN -> 0xFFD6EEF7.toInt(); DecoCat.JARDIN -> 0xFFC5E1A5.toInt(); DecoCat.EXT -> 0xFFCFD8DC.toInt()
+        DecoCat.VEH -> 0xFFCFD8DC.toInt(); DecoCat.LUM -> 0xFFFFF59D.toInt(); DecoCat.TOIT -> 0xFFBBDEFB.toInt(); DecoCat.MINE -> 0xFFE1BEE7.toInt()
     }
 
     private fun cl(v: Long): Int = v.toInt()
 
     private fun decoMain(t: DecoType): Int = when (t) {
         DecoType.CAR -> cl(0xFFC62828)
+        DecoType.VAN -> cl(0xFFECEFF1); DecoType.PICKUP -> cl(0xFF1565C0); DecoType.TRUCK -> cl(0xFFEF6C00)
+        DecoType.MOTO -> cl(0xFF212121); DecoType.BIKE -> cl(0xFF2E7D32)
         DecoType.PARASOL -> cl(0xFFE57373)
         DecoType.COFFEE_TABLE, DecoType.DINING, DecoType.DESK, DecoType.SHELF, DecoType.WARDROBE, DecoType.NIGHT,
         DecoType.TV_UNIT, DecoType.TABLE_EXT, DecoType.CHAIR -> cl(0xFFB27B45)
         else -> when (t.cat) {
             DecoCat.SALON -> cl(0xFF7A8EA3); DecoCat.CHAMBRE -> cl(0xFFC8B79E); DecoCat.CUISINE -> cl(0xFFE0E0E0)
             DecoCat.BAIN -> cl(0xFFF5F5F5); DecoCat.JARDIN -> cl(0xFF4C9A3A); DecoCat.EXT -> cl(0xFF9E9E9E)
+            DecoCat.VEH -> cl(0xFF607D8B); DecoCat.LUM -> cl(0xFF455A64); DecoCat.TOIT -> cl(0xFF546E7A); DecoCat.MINE -> cl(0xFF9575CD)
         }
     }
 
@@ -1195,8 +1247,147 @@ object Render {
                 cyl(0f, 0f, 1f, 1f, 0f, 0.05f, cl(0xFF424242)); cyl(0f, 0f, 0.08f, 0.08f, 0.05f, 0.85f, cl(0xFF424242))
                 cyl(0f, 0f, 1f, 1f, 0.85f, 1f, cl(0xFFFFF59D))
             }
+            // ---- véhicules : l'avant est du côté + de la longueur
+            DecoType.VAN -> {
+                box(-0.1f, 0f, 0.8f, 1f, 0.12f, 0.95f, cl(0xFFECEFF1))
+                box(0.4f, 0f, 0.2f, 1f, 0.12f, 0.52f)
+                box(0.3f, 0f, 0.18f, 0.92f, 0.52f, 0.88f, cl(0xFF37474F))
+                box(0.5f, 0f, 0.02f, 0.9f, 0.12f, 0.22f, cl(0xFFFFEE58))
+                for (a in listOf(-0.33f, 0.33f)) for (b in listOf(-1f, 1f)) box(a, b * 0.52f, 0.18f, 0.06f, 0f, 0.26f, cl(0xFF212121))
+            }
+            DecoType.PICKUP -> {
+                box(0.12f, 0f, 0.3f, 1f, 0.15f, 0.5f)
+                box(0.1f, 0f, 0.24f, 0.92f, 0.5f, 0.92f, cl(0xFF37474F)); box(0.1f, 0f, 0.26f, 0.94f, 0.92f, 1f)
+                box(0.38f, 0f, 0.24f, 1f, 0.15f, 0.48f)
+                box(-0.28f, 0f, 0.44f, 1f, 0.15f, 0.42f, cl(0xFF455A64))
+                box(-0.28f, -0.47f, 0.44f, 0.06f, 0.42f, 0.62f); box(-0.28f, 0.47f, 0.44f, 0.06f, 0.42f, 0.62f)
+                box(-0.49f, 0f, 0.03f, 1f, 0.42f, 0.62f)
+                for (a in listOf(-0.3f, 0.33f)) for (b in listOf(-1f, 1f)) box(a, b * 0.52f, 0.17f, 0.06f, 0f, 0.28f, cl(0xFF212121))
+            }
+            DecoType.TRUCK -> {
+                box(0f, 0f, 1f, 0.8f, 0.1f, 0.2f, cl(0xFF37474F))
+                box(-0.2f, 0f, 0.6f, 1f, 0.2f, 1f, cl(0xFFECEFF1))
+                box(0.38f, 0f, 0.24f, 1f, 0.2f, 0.78f)
+                box(0.46f, 0f, 0.07f, 0.92f, 0.5f, 0.72f, cl(0xFF37474F))
+                for (a in listOf(-0.36f, -0.2f, 0.36f)) for (b in listOf(-1f, 1f)) box(a, b * 0.5f, 0.14f, 0.1f, 0f, 0.22f, cl(0xFF212121))
+            }
+            DecoType.MOTO -> {
+                box(0.36f, 0f, 0.26f, 0.16f, 0f, 0.5f, cl(0xFF212121)); box(-0.36f, 0f, 0.26f, 0.2f, 0f, 0.5f, cl(0xFF212121))
+                box(0.0f, 0f, 0.62f, 0.4f, 0.28f, 0.58f, cl(0xFF455A64)); box(0.1f, 0f, 0.3f, 0.46f, 0.58f, 0.78f)
+                box(-0.16f, 0f, 0.34f, 0.4f, 0.58f, 0.7f, cl(0xFF212121))
+                box(0.34f, 0f, 0.05f, 0.14f, 0.4f, 0.9f, cl(0xFF9E9E9E)); box(0.3f, 0f, 0.06f, 1f, 0.88f, 0.93f, cl(0xFF212121))
+            }
+            DecoType.BIKE -> {
+                box(0.34f, 0f, 0.32f, 0.1f, 0f, 0.58f, cl(0xFF212121)); box(-0.34f, 0f, 0.32f, 0.1f, 0f, 0.58f, cl(0xFF212121))
+                box(0f, 0f, 0.62f, 0.08f, 0.34f, 0.46f); box(-0.05f, 0f, 0.05f, 0.08f, 0.3f, 0.78f); box(0.22f, 0f, 0.05f, 0.08f, 0.3f, 0.88f)
+                box(-0.12f, 0f, 0.16f, 0.2f, 0.78f, 0.84f, cl(0xFF212121)); box(0.33f, 0f, 0.05f, 0.7f, 0.9f, 0.96f, cl(0xFF212121))
+            }
+            // ---- luminaires
+            DecoType.FLOORLAMP -> {
+                cyl(0f, 0f, 0.6f, 0.6f, 0f, 0.03f, cl(0xFF424242)); cyl(0f, 0f, 0.05f, 0.05f, 0.03f, 0.8f, cl(0xFF424242))
+                cyl(0f, 0f, 1f, 1f, 0.7f, 1f, cl(0xFFFFF59D))
+            }
+            DecoType.TABLELAMP -> {
+                cyl(0f, 0f, 0.55f, 0.55f, 0f, 0.1f, cl(0xFF6D4C41)); cyl(0f, 0f, 0.12f, 0.12f, 0.1f, 0.55f, cl(0xFF6D4C41))
+                cyl(0f, 0f, 1f, 1f, 0.5f, 1f, cl(0xFFFFF59D))
+            }
+            DecoType.PENDANT -> {
+                cyl(0f, 0f, 0.03f, 0.03f, 0.55f, 1f, cl(0xFF424242))
+                cyl(0f, 0f, 1f, 1f, 0f, 0.2f, cl(0xFFFFF59D)); cyl(0f, 0f, 0.55f, 0.55f, 0.2f, 0.55f, cl(0xFFFFF59D))
+            }
+            DecoType.CEILING -> { cyl(0f, 0f, 1f, 1f, 0.3f, 1f, cl(0xFFF5F5F5)); cyl(0f, 0f, 0.8f, 0.8f, 0f, 0.3f, cl(0xFFFFF59D)) }
+            DecoType.WALLLIGHT -> { box(0f, -0.42f, 0.6f, 0.16f, 0f, 1f, cl(0xFF424242)); box(0f, 0.08f, 0.8f, 0.84f, 0.1f, 0.9f, cl(0xFFFFF59D)) }
+            DecoType.BORNE -> { cyl(0f, 0f, 1f, 1f, 0f, 0.8f, cl(0xFF78909C)); cyl(0f, 0f, 0.9f, 0.9f, 0.8f, 1f, cl(0xFFFFF59D)) }
+            // ---- escaliers décoratifs : l'objet monte vers le côté + de sa largeur (perron : vers le côté + de sa profondeur)
+            DecoType.ESC_JARDIN -> for (k in 0 until 4) box(-0.5f + (k + 0.5f) / 4f, 0f, 1f / 4f, 1f, 0f, (k + 1f) / 4f, cl(0xFFB0A89C))
+            DecoType.ESC_PERRON -> for (k in 0 until 3) box(0f, -0.5f + (k + 0.5f) / 3f, 1f, 1f / 3f, 0f, (k + 1f) / 3f, cl(0xFFC9C3B8))
+            DecoType.ESC_ROND -> { cyl(0f, 0f, 1f, 1f, 0f, 0.34f, cl(0xFFB0A89C)); cyl(0f, 0f, 0.7f, 0.7f, 0.34f, 0.67f, cl(0xFFC9C3B8)); cyl(0f, 0f, 0.4f, 0.4f, 0.67f, 1f, cl(0xFFD8D3CA)) }
+            DecoType.ESC_COLIMACON -> {
+                cyl(0f, 0f, 0.1f, 0.1f, 0f, 1f, cl(0xFF455A64))
+                for (k in 0 until 12) {
+                    val a = Math.toRadians(k * 30.0)
+                    val z0 = (k + 1f) / 12f * 0.93f
+                    cyl(0.3f * cos(a).toFloat(), 0.3f * sin(a).toFloat(), 0.42f, 0.42f, z0, z0 + 0.025f, cl(0xFF8D6E63))
+                }
+            }
+            // ---- fenêtre de toit : dessinée à part, sur la pente du toit ; objet personnel : forme choisie
+            DecoType.ROOF_WIN -> {}
+            DecoType.CUSTOM -> box(0f, 0f, 1f, 1f, 0f, 1f)
         }
         return l
+    }
+
+    /** Forme d'un objet personnel : 0 bloc, 1 cylindre, 2 table à quatre pieds. */
+    private fun customParts(shape: Int): List<Part> = when (shape) {
+        1 -> listOf(Part(true, 0f, 0f, 1f, 1f, 0f, 1f, 0))
+        2 -> {
+            val l = ArrayList<Part>()
+            l.add(Part(false, 0f, 0f, 1f, 1f, 0.9f, 1f, 0))
+            for (a in listOf(-1f, 1f)) for (b in listOf(-1f, 1f)) l.add(Part(false, a * 0.45f, b * 0.45f, 0.07f, 0.07f, 0f, 0.9f, 0))
+            l
+        }
+        else -> listOf(Part(false, 0f, 0f, 1f, 1f, 0f, 1f, 0))
+    }
+
+    /** Plan du pan de toit au point (x, y) : hauteur au point et pente en x et en y ; null si le toit est plat, absent, ou si le point est hors du toit. */
+    private fun roofPlane(p: Project, b: FloatArray, zt: Float, x: Float, y: Float): FloatArray? {
+        val r = p.roof
+        if (!r.enabled || r.type == RoofType.FLAT) return null
+        val o = r.overhang
+        val x0 = b[0] - o; val x1 = b[2] + o; val y0 = b[1] - o; val y1 = b[3] + o
+        if (x < x0 || x > x1 || y < y0 || y > y1) return null
+        val ax = r.ridgeX
+        val a = if (ax) x else y; val bb = if (ax) y else x
+        val a0 = if (ax) x0 else y0; val a1 = if (ax) x1 else y1
+        val b0 = if (ax) y0 else x0; val b1 = if (ax) y1 else x1
+        val bm = (b0 + b1) / 2; val hb = ((b1 - b0) / 2).coerceAtLeast(0.01f); val la = a1 - a0
+        val tanP = tan(Math.toRadians(r.pitch.toDouble())).toFloat()
+        val zc: Float; var ga = 0f; var gb = 0f
+        when (r.type) {
+            RoofType.SHED -> { zc = zt + (bb - b0) * tanP; gb = tanP }
+            RoofType.GABLE -> { zc = zt + (hb - abs(bb - bm)) * tanP; gb = if (bb < bm) tanP else -tanP }
+            else -> {
+                val d = min(hb, la / 2); val rise = d * tanP
+                val zfb = zt + rise * min(bb - b0, b1 - bb) / hb
+                val ze = zt + tanP * min(a - a0, a1 - a)
+                if (zfb <= ze) { zc = zfb; gb = (if (bb < bm) 1f else -1f) * rise / hb }
+                else { zc = ze; ga = if (a - a0 < a1 - a) tanP else -tanP }
+            }
+        }
+        return if (ax) floatArrayOf(zc, ga, gb) else floatArrayOf(zc, gb, ga)
+    }
+
+    /** Fenêtre de toit : tablier en zinc, cadre gris anthracite en saillie et vitrage, posés dans le plan du pan de toit. */
+    private fun roofWindow(f: MutableList<Face>, p: Project, dc: Deco, b: FloatArray, zt: Float, roofIdx: IntArray) {
+        val pl = roofPlane(p, b, zt, dc.x, dc.y) ?: return
+        val gx = pl[1]; val gy = pl[2]
+        val rad = Math.toRadians(dc.rot.toDouble()); val cr = cos(rad).toFloat(); val sr = sin(rad).toFloat()
+        fun pt(u: Float, v: Float, up: Float): FloatArray {
+            val x = dc.x + u * cr - v * sr; val y = dc.y + u * sr + v * cr
+            return W(x, y, pl[0] + gx * (x - dc.x) + gy * (y - dc.y) + up)
+        }
+        val od = floatArrayOf(-gx, gy, 1f)
+        fun fc(color: Int, vararg v: FloatArray) { f += Face(v.toList(), color = color, bias = -1.3f, after = roofIdx, solid = true, outDir = od, late = true) }
+        val hw = dc.w / 2; val hd = dc.d / 2
+        val ap = 0.10f; val fr = 0.07f
+        val zinc = 0xFF9AA2A8.toInt(); val frame = 0xFF3A3F45.toInt(); val side = 0xFF50575E.toInt()
+        // tablier (solin) : une plaque un peu plus large que le cadre
+        fc(zinc, pt(-hw - ap, -hd - ap, 0.012f), pt(hw + ap, -hd - ap, 0.012f), pt(hw + ap, hd + ap, 0.012f), pt(-hw - ap, hd + ap, 0.012f))
+        // flancs du cadre
+        fc(side, pt(-hw, -hd, 0.012f), pt(hw, -hd, 0.012f), pt(hw, -hd, 0.08f), pt(-hw, -hd, 0.08f))
+        fc(side, pt(hw, -hd, 0.012f), pt(hw, hd, 0.012f), pt(hw, hd, 0.08f), pt(hw, -hd, 0.08f))
+        fc(side, pt(hw, hd, 0.012f), pt(-hw, hd, 0.012f), pt(-hw, hd, 0.08f), pt(hw, hd, 0.08f))
+        fc(side, pt(-hw, hd, 0.012f), pt(-hw, -hd, 0.012f), pt(-hw, -hd, 0.08f), pt(-hw, hd, 0.08f))
+        // dessus du cadre (quatre bandes) puis vitrage en retrait
+        val iw = hw - fr; val id = hd - fr
+        fc(frame, pt(-hw, -hd, 0.08f), pt(hw, -hd, 0.08f), pt(iw, -id, 0.08f), pt(-iw, -id, 0.08f))
+        fc(frame, pt(hw, -hd, 0.08f), pt(hw, hd, 0.08f), pt(iw, id, 0.08f), pt(iw, -id, 0.08f))
+        fc(frame, pt(hw, hd, 0.08f), pt(-hw, hd, 0.08f), pt(-iw, id, 0.08f), pt(iw, id, 0.08f))
+        fc(frame, pt(-hw, hd, 0.08f), pt(-hw, -hd, 0.08f), pt(-iw, -id, 0.08f), pt(-iw, id, 0.08f))
+        fc(if (p.style == HouseStyle.MODERN) 0xC02A3745.toInt() else 0xB07FB8E6.toInt(), pt(-iw, -id, 0.055f), pt(iw, -id, 0.055f), pt(iw, id, 0.055f), pt(-iw, id, 0.055f))
+        // traverse centrale et reflet
+        fc(frame, pt(-iw, -0.018f, 0.062f), pt(iw, -0.018f, 0.062f), pt(iw, 0.018f, 0.062f), pt(-iw, 0.018f, 0.062f))
+        fc(0x40FFFFFF, pt(-iw * 0.7f, -id * 0.8f, 0.058f), pt(-iw * 0.3f, -id * 0.8f, 0.058f), pt(iw * 0.3f, id * 0.4f, 0.058f), pt(-iw * 0.1f, id * 0.4f, 0.058f))
     }
 
     private fun addDeco(f: MutableList<Face>, dc: Deco) {
@@ -1205,9 +1396,9 @@ object Render {
         val main = if (dc.tint != -1) dc.tint else decoMain(dc.type)
         fun wx(u: Float, v: Float) = dc.x + u * cr - v * sr
         fun wy(u: Float, v: Float) = dc.y + u * sr + v * cr
-        for (pt in parts(dc.type)) {
+        for (pt in (if (dc.type == DecoType.CUSTOM) customParts(dc.shape) else parts(dc.type))) {
             val col = if (pt.col == 0) main else pt.col
-            val z0 = pt.z0 * dc.h; val z1 = pt.z1 * dc.h
+            val z0 = pt.z0 * dc.h + dc.z; val z1 = pt.z1 * dc.h + dc.z
             val hu = pt.sx * dc.w / 2; val hv = pt.sy * dc.d / 2
             val cu = pt.cx * dc.w; val cv = pt.cy * dc.d
             val n = if (pt.cyl) 12 else 4
@@ -1550,7 +1741,81 @@ object Render {
             val zb = sp.sill + bf; val zt = sp.top - fw
             val iw = sEi - sAi; val ih = zt - zb
             val mid = (sp.a + sp.e) / 2
-            if (isDoor) {
+            val kd = if (o.shape == OShape.RECT) o.kind else OKind.BATTANT
+            val glassCol = if (modern) 0xB82A3745.toInt() else 0x887FB8E6.toInt()
+            /** Vantail de porte : deux faces pleines entre s0 et s1 (même habillage que la porte simple). */
+            fun leafFaces(s0: Float, s1: Float) {
+                val lw = s1 - s0
+                for (sd in listOf(1f, -1f)) {
+                    val oo = sd * 0.02f
+                    val mp = if (sd > 0) listOf(q(s0, oo, zb), q(s1, oo, zb), q(s1, oo, zt), q(s0, oo, zt))
+                             else listOf(q(s1, oo, zb), q(s0, oo, zb), q(s0, oo, zt), q(s1, oo, zt))
+                    val uvv = if (modern) {
+                        if (sd > 0) floatArrayOf(s0, zb, s1, zb, s1, zt, s0, zt) else floatArrayOf(s1, zb, s0, zb, s0, zt, s1, zt)
+                    } else if (sd > 0) floatArrayOf(0f, 0f, 0f, lw, ih, lw, ih, 0f) else floatArrayOf(0f, lw, 0f, 0f, ih, 0f, ih, lw)
+                    cf(listOf(q(s0, oo, zb), q(s0, oo, zt), q(s1, oo, zt), q(s1, oo, zb)), fMat, 0, fTint, solid = false, uv = uvv, map = mp)
+                }
+            }
+            /** Panneau vitré coulissant : vitrage et petit cadre, à la profondeur oc. */
+            fun slidePane(s0: Float, s1: Float, oc: Float, glass: Boolean) {
+                val fr = 0.04f; val th = 0.016f
+                if (glass) {
+                    cf(listOf(q(s0 + fr, oc, zb + fr), q(s1 - fr, oc, zb + fr), q(s1 - fr, oc, zt - fr), q(s0 + fr, oc, zt - fr)), null, glassCol, -1)
+                    box(s0, s0 + fr, zb, zt, oc - th, oc + th, fMat, fTint); box(s1 - fr, s1, zb, zt, oc - th, oc + th, fMat, fTint)
+                    box(s0 + fr, s1 - fr, zt - fr, zt, oc - th, oc + th, fMat, fTint); box(s0 + fr, s1 - fr, zb, zb + fr + 0.03f, oc - th, oc + th, fMat, fTint)
+                } else {
+                    box(s0, s1, zb, zt, oc - 0.018f, oc + 0.018f, fMat, fTint)
+                }
+            }
+            if (isDoor && kd == OKind.DOUBLE) {
+                // deux vantaux : chacun pivote sur son montant, ils se rejoignent au milieu (feuillure centrale)
+                val gap = 0.004f
+                val hingeLowOf = listOf(true, false)
+                for (h in 0..1) {
+                    val s0 = if (h == 0) sAi else mid + gap; val s1 = if (h == 0) mid - gap else sEi
+                    val lw = s1 - s0
+                    leafFaces(s0, s1)
+                    if (!modern && (o.mat == Mat.BOIS || o.mat == Mat.PVC) && lw > 0.3f && ih > 1.2f) {
+                        val m = 0.11f
+                        for ((z0, z1) in listOf((zb + 0.10f) to (zb + ih * 0.52f), (zb + ih * 0.58f) to (zt - 0.10f))) {
+                            box(s0 + m, s1 - m, z0, z1, 0.02f, 0.031f, o.mat, 0xFFDADADA.toInt())
+                            box(s0 + m, s1 - m, z0, z1, -0.031f, -0.02f, o.mat, 0xFFDADADA.toInt())
+                        }
+                    }
+                    val hingeLow = hingeLowOf[h]
+                    val hs = if (hingeLow) s1 - 0.07f else s0 + 0.07f
+                    val hz = min(zb + 1.0f, zt - 0.2f)
+                    if (modern) {
+                        val bz0 = zb + 0.45f; val bz1 = min(zb + 1.5f, zt - 0.15f)
+                        for (sd in listOf(1f, -1f)) {
+                            val ba = if (sd > 0) 0.045f else -0.065f; val bb = if (sd > 0) 0.065f else -0.045f
+                            box(hs - 0.014f, hs + 0.014f, bz0, bz1, ba, bb, Mat.ACIER, 0xFFD0D4D8.toInt())
+                        }
+                    } else for (sd in listOf(1f, -1f)) {
+                        val a0 = if (sd > 0) 0.02f else -0.037f
+                        box(hs - 0.025f, hs + 0.025f, hz - 0.08f, hz + 0.08f, a0, a0 + 0.017f, Mat.ACIER, -1)
+                        val l0 = if (sd > 0) 0.037f else -0.057f
+                        val sa = if (hingeLow) hs - 0.11f else hs; val sb = if (hingeLow) hs else hs + 0.11f
+                        box(sa, sb, hz - 0.01f, hz + 0.01f, l0, l0 + 0.02f, Mat.ACIER, -1)
+                    }
+                    val sh = if (hingeLow) sAi - 0.004f else sEi - 0.012f
+                    for (zz in listOf(zb + 0.2f, (zb + zt) / 2, zt - 0.2f)) box(sh, sh + 0.016f, zz - 0.05f, zz + 0.05f, -0.03f, 0.03f, Mat.ACIER, 0xFF9E9E9E.toInt())
+                }
+                box(mid - 0.012f, mid + 0.012f, zb, zt, -0.03f, 0.03f, fMat, fTint)
+                if (floor) box(sp.a, sp.e, 0f, 0.02f, -hw, hw, Mat.BETON, -1)
+            } else if (isDoor && kd == OKind.COULISSANT) {
+                // deux panneaux sur deux rails : celui de devant glisse devant celui de derrière
+                val half = (iw + 0.06f) / 2
+                val glass = o.mat == Mat.ALU
+                slidePane(sAi, sAi + half, 0.03f, glass)
+                slidePane(sEi - half, sEi, -0.03f, glass)
+                box(sAi, sEi, zb, zb + 0.015f, -0.055f, 0.055f, Mat.ACIER, 0xFF9E9E9E.toInt())
+                box(sAi, sEi, zt - 0.035f, zt, -0.06f, 0.06f, Mat.ACIER, 0xFF9E9E9E.toInt())
+                val hz0 = zb + 0.85f; val hz1 = min(zb + 1.35f, zt - 0.2f)
+                box(sAi + half - 0.07f, sAi + half - 0.045f, hz0, hz1, 0.048f, 0.07f, Mat.ACIER, 0xFFD0D4D8.toInt())
+                box(sEi - half + 0.045f, sEi - half + 0.07f, hz0, hz1, -0.07f, -0.048f, Mat.ACIER, 0xFFD0D4D8.toInt())
+                if (floor) box(sp.a, sp.e, 0f, 0.02f, -hw, hw, Mat.BETON, -1)
+            } else if (isDoor) {
                 // vantail plein : deux faces (bois en fil vertical), panneaux en relief, poignée, charnières, seuil
                 for (sd in listOf(1f, -1f)) {
                     val oo = sd * 0.02f
@@ -1602,15 +1867,35 @@ object Render {
                 if (floor) box(sp.a, sp.e, 0f, 0.02f, -hw, hw, Mat.BETON, -1)
             } else {
                 // vitrage, ouvrants, traverse, reflet
-                cf(innerW.map { q(it.first, 0f, it.second) }, null, if (modern) 0xB82A3745.toInt() else 0x887FB8E6.toInt(), -1)
+                if (kd != OKind.COULISSANT) cf(innerW.map { q(it.first, 0f, it.second) }, null, glassCol, -1)
                 val bo = fd * 0.35f
                 when (o.shape) {
                     OShape.RECT -> {
-                        val nS = when { iw < 0.7f -> 1; iw < 1.9f -> 2; iw < 3.0f -> 3; else -> 4 }
-                        for (k in 1 until nS) { val s = sAi + iw * k / nS; box(s - 0.025f, s + 0.025f, zb, zt, -bo, bo, fMat, fTint) }
-                        if (ih > 1.55f) { val z = zb + ih * 0.7f; box(sAi, sEi, z - 0.025f, z + 0.025f, -bo, bo, fMat, fTint) }
-                        val p0 = sAi + 0.12f * iw; val p1 = sAi + 0.28f * iw; val shift = 0.32f * iw
-                        cf(listOf(q(p0, 0.004f, zb), q(p1, 0.004f, zb), q(p1 + shift, 0.004f, zt), q(p0 + shift, 0.004f, zt)), null, if (modern) 0x40FFFFFF else 0x2EFFFFFF, -1)
+                        if (kd == OKind.COULISSANT) {
+                            // deux châssis vitrés qui se croisent sur deux rails
+                            val half = (iw + 0.06f) / 2
+                            slidePane(sAi, sAi + half, 0.026f, true)
+                            slidePane(sEi - half, sEi, -0.026f, true)
+                            val hz = zb + ih * 0.5f
+                            box(sAi + half - 0.065f, sAi + half - 0.045f, hz - 0.08f, hz + 0.08f, 0.04f, 0.058f, Mat.ACIER, 0xFFD0D4D8.toInt())
+                            box(sEi - half + 0.045f, sEi - half + 0.065f, hz - 0.08f, hz + 0.08f, -0.058f, -0.04f, Mat.ACIER, 0xFFD0D4D8.toInt())
+                        } else {
+                            val nS = when (kd) { OKind.FIXE -> 1; OKind.DOUBLE -> 2; else -> when { iw < 0.7f -> 1; iw < 1.9f -> 2; iw < 3.0f -> 3; else -> 4 } }
+                            for (k in 1 until nS) {
+                                val s = sAi + iw * k / nS
+                                val th = if (kd == OKind.DOUBLE) 0.035f else 0.025f
+                                box(s - th, s + th, zb, zt, -bo, bo, fMat, fTint)
+                            }
+                            if (kd == OKind.DOUBLE) {
+                                // poignée centrale, de chaque côté
+                                val hz = zb + ih * 0.5f
+                                box(mid - 0.012f, mid + 0.012f, hz - 0.07f, hz + 0.07f, bo, bo + 0.022f, Mat.ACIER, 0xFFD0D4D8.toInt())
+                                box(mid - 0.012f, mid + 0.012f, hz - 0.07f, hz + 0.07f, -bo - 0.022f, -bo, Mat.ACIER, 0xFFD0D4D8.toInt())
+                            }
+                            if (ih > 1.55f && kd != OKind.FIXE) { val z = zb + ih * 0.7f; box(sAi, sEi, z - 0.025f, z + 0.025f, -bo, bo, fMat, fTint) }
+                            val p0 = sAi + 0.12f * iw; val p1 = sAi + 0.28f * iw; val shift = 0.32f * iw
+                            cf(listOf(q(p0, 0.004f, zb), q(p1, 0.004f, zb), q(p1 + shift, 0.004f, zt), q(p0 + shift, 0.004f, zt)), null, if (modern) 0x40FFFFFF else 0x2EFFFFFF, -1)
+                        }
                     }
                     OShape.ARCH -> if (iw > 0.6f) box(mid - 0.02f, mid + 0.02f, zb, zt - 0.01f, -bo, bo, fMat, fTint)
                     OShape.ROUND -> {
@@ -1823,10 +2108,20 @@ object Render {
         }
         for (sl in p.slabs) if (sl.pts.size >= 3 && sl.lv <= show) { val i0 = f.size; addSlab(f, sl); shiftZ(f, i0, sl.lv * fh) }
         for (st in p.stairs) if (st.lv <= show) { val i0 = f.size; addStair3d(f, st); shiftZ(f, i0, st.lv * fh) }
-        for (dc in p.decos) if (dc.lv <= show) { val i0 = f.size; addDeco(f, dc); shiftZ(f, i0, dc.lv * fh) }
+        for (dc in p.decos) if (dc.lv <= show && dc.type != DecoType.ROOF_WIN) { val i0 = f.size; addDeco(f, dc); shiftZ(f, i0, dc.lv * fh) }
         val tl = topLevel(p)
         val topWalls = p.walls.filter { it.lv == tl }
-        if (topWalls.isNotEmpty()) roofFaces(f, p, levelBounds(p, tl), tl * fh + topWalls.maxOf { it.h }, topWalls.first())
+        if (topWalls.isNotEmpty()) {
+            val tb = levelBounds(p, tl); val ztRoof = tl * fh + topWalls.maxOf { it.h }
+            val r0 = f.size
+            roofFaces(f, p, tb, ztRoof, topWalls.first())
+            val r1 = f.size
+            // fenêtres de toit : posées sur le pan, dessinées après les faces du toit
+            if (r1 > r0) {
+                val roofIdx = IntArray(r1 - r0) { r0 + it }
+                for (dc in p.decos) if (dc.type == DecoType.ROOF_WIN && dc.lv == tl) roofWindow(f, p, dc, tb, ztRoof, roofIdx)
+            }
+        }
         return f
     }
 

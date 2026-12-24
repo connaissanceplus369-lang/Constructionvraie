@@ -476,27 +476,72 @@ fun OpeningPanel(o: Opening, onChange: (Opening) -> Unit) {
         LabeledSlider("Hauteur", o.h, 0.3f..3f, { "%.2f m".format(it) }) { onChange(o.copy(h = it)) }
     }
     if (o.type == OType.WINDOW || o.shape == OShape.ROUND) LabeledSlider("Allège", o.sill, 0f..2f, { "%.2f m".format(it) }) { onChange(o.copy(sill = it)) }
+    // fonctionnement : un battant, deux battants, coulissant, fixe (fenêtre) — réservé aux ouvertures rectangulaires
+    Text("Fonctionnement", fontSize = 12.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        OKind.values().filter { o.type == OType.WINDOW || it != OKind.FIXE }.forEach { k ->
+            val mini = when {
+                k == OKind.DOUBLE -> if (o.type == OType.DOOR) 1.40f else 1.00f
+                k == OKind.COULISSANT -> if (o.type == OType.DOOR) 1.50f else 1.20f
+                else -> 0f
+            }
+            val dflt = when {
+                k == OKind.DOUBLE -> if (o.type == OType.DOOR) 1.60f else 1.40f
+                k == OKind.COULISSANT -> if (o.type == OType.DOOR) 2.00f else 1.80f
+                else -> o.w
+            }
+            Chip(k.label, o.kind == k && (k == OKind.BATTANT || o.shape == OShape.RECT)) {
+                onChange(o.copy(kind = k, shape = if (k == OKind.BATTANT) o.shape else OShape.RECT, w = if (o.w < mini) dflt else o.w))
+            }
+        }
+    }
+    if (o.type == OType.DOOR && o.kind == OKind.COULISSANT) Text("Matériau « Aluminium » : porte vitrée. Autre matériau : panneaux pleins.", fontSize = 11.sp, color = Color.Gray)
     Text("Dimensions courantes (normes)", fontSize = 12.sp)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         STD_OPENINGS.filter { it.type == o.type }.forEach { s ->
-            Chip(s.label, o.w == s.w && o.h == s.h && o.shape == s.shape) { onChange(o.copy(w = s.w, h = s.h, sill = s.sill, shape = s.shape)) }
+            Chip(s.label, o.w == s.w && o.h == s.h && o.shape == s.shape && o.kind == s.kind) { onChange(o.copy(w = s.w, h = s.h, sill = s.sill, shape = s.shape, kind = s.kind)) }
         }
     }
     Text("Forme de l'ouverture", fontSize = 12.sp)
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         OShape.values().forEach { sh ->
-            Chip(sh.label, o.shape == sh) { onChange(o.copy(shape = sh, h = if (sh == OShape.ROUND) o.w else o.h)) }
+            Chip(sh.label, o.shape == sh) { onChange(o.copy(shape = sh, h = if (sh == OShape.ROUND) o.w else o.h, kind = if (sh == OShape.RECT) o.kind else OKind.BATTANT)) }
         }
     }
-    if (o.type == OType.DOOR) {
-        Text("Ouverture de la porte", fontSize = 12.sp)
+    if ((o.type == OType.DOOR && (o.kind == OKind.BATTANT || o.kind == OKind.DOUBLE)) || (o.type == OType.WINDOW && o.kind == OKind.DOUBLE)) {
+        Text(if (o.type == OType.DOOR) "Ouverture de la porte" else "Sens d'ouverture", fontSize = 12.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             ToolBtn(Ico.FLIP, "Autre sens", o.flipSide, Modifier.width(86.dp)) { onChange(o.copy(flipSide = !o.flipSide)) }
-            ToolBtn(Ico.FLIP, "Autre charnière", o.flipHinge, Modifier.width(112.dp)) { onChange(o.copy(flipHinge = !o.flipHinge)) }
+            if (o.type == OType.DOOR && o.kind == OKind.BATTANT) ToolBtn(Ico.FLIP, "Autre charnière", o.flipHinge, Modifier.width(112.dp)) { onChange(o.copy(flipHinge = !o.flipHinge)) }
         }
     }
     Text("Matériau du cadre", fontSize = 12.sp); MatRow(FRAME_MATS, o.mat) { onChange(o.copy(mat = it)) }
     Text("Couleur", fontSize = 12.sp); TintRow(o.tint) { onChange(o.copy(tint = it)) }
+}
+
+/** Réglages de l'outil Fenêtres : où poser (mur, angle, toit) puis le style de la fenêtre. */
+@Composable
+fun WindowToolPanel(p: Project) {
+    Text("Où poser la fenêtre ?", fontSize = 12.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("Sur un mur", p.winPose == 0) { p.winPose = 0 }
+        Chip("À l'angle", p.winPose == 1) { p.winPose = 1 }
+        Chip("Dans le toit", p.winPose == 2) { p.winPose = 2 }
+    }
+    when (p.winPose) {
+        1 -> Text("Touchez près d'un angle où deux murs se rejoignent : une fenêtre est posée sur chaque mur, collées à l'angle.", fontSize = 12.sp)
+        2 -> {
+            Text("Touchez le toit, au-dessus de la maison. Le toit doit avoir des pentes (onglet Toit).", fontSize = 12.sp)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Petite 55×78" to (0.55f to 0.78f), "Standard 78×118" to (0.78f to 1.18f), "Grande 114×118" to (1.14f to 1.18f), "Large 134×98" to (1.34f to 0.98f)).forEach { (lb, sz) ->
+                    Chip(lb, p.roofWin == sz) { p.roofWin = sz }
+                }
+            }
+            LabeledSlider("Largeur", p.roofWin.first, 0.3f..2f, { "%.2f m".format(it) }) { p.roofWin = it to p.roofWin.second }
+            LabeledSlider("Longueur", p.roofWin.second, 0.3f..2f, { "%.2f m".format(it) }) { p.roofWin = p.roofWin.first to it }
+        }
+    }
+    if (p.winPose != 2) OpeningPanel(p.tplWin) { p.tplWin = it }
 }
 
 @Composable
@@ -539,11 +584,67 @@ fun AddSubRow(p: Project) {
 @Composable
 fun DecoCatalog(p: Project) {
     Text("Touchez un objet, puis touchez le plan pour le poser.", fontSize = 13.sp)
-    DecoCat.values().forEach { cat ->
+    DecoCat.values().filter { it != DecoCat.MINE }.forEach { cat ->
         Text(cat.label, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             DecoType.values().filter { it.cat == cat }.forEach { t ->
-                Chip(t.icon + " " + t.label, p.tplDeco == t) { p.tplDeco = t }
+                Chip(t.icon + " " + t.label, p.tplLib == null && p.tplDeco == t) { p.tplLib = null; p.tplDeco = t }
+            }
+        }
+    }
+    MyObjects(p)
+}
+
+/** « Mes objets » : la bibliothèque personnelle (commune à tous les projets) et le formulaire pour créer un objet. */
+@Composable
+fun MyObjects(p: Project) {
+    val ctx = LocalContext.current
+    var creating by remember { mutableStateOf(false) }
+    Text(DecoCat.MINE.label, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    if (Library.items.isEmpty() && !creating) {
+        Text("Pas encore d'objet à vous. Créez-en un, ou gardez un objet du plan avec « Garder dans Mes objets ».", fontSize = 12.sp, color = Color.Gray)
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Library.items.forEach { li ->
+            Chip(li.type.icon + " " + li.name, p.tplLib?.name == li.name) { p.tplLib = li }
+        }
+        Chip(if (creating) "Fermer" else "+ Créer mon objet", creating) { creating = !creating }
+    }
+    p.tplLib?.let { li ->
+        Text("%s · %.2f × %.2f m · H %.2f m".format(li.name, li.w, li.d, li.h), fontSize = 12.sp)
+        Chip("Retirer « " + li.name + " » de ma bibliothèque", false) {
+            Library.remove(li.name); Store.saveLibrary(ctx); p.tplLib = null
+            Toast.makeText(ctx, "« " + li.name + " » retiré de Mes objets", Toast.LENGTH_SHORT).show()
+        }
+    }
+    if (creating) {
+        var name by remember { mutableStateOf("") }
+        var shape by remember { mutableStateOf(0) }
+        var w by remember { mutableStateOf(1f) }
+        var d by remember { mutableStateOf(1f) }
+        var h by remember { mutableStateOf(1f) }
+        var tint by remember { mutableStateOf(-1) }
+        Text("Nom de l'objet", fontSize = 12.sp)
+        BasicTextField(
+            value = name, onValueChange = { name = it.take(30) }, singleLine = true,
+            textStyle = TextStyle(fontSize = 14.sp, color = Color.Black),
+            modifier = Modifier.fillMaxWidth().border(1.dp, Color.Gray, RoundedCornerShape(4.dp)).padding(horizontal = 8.dp, vertical = 8.dp)
+        )
+        Text("Forme", fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            CUSTOM_SHAPES.forEachIndexed { i, nm -> Chip(nm, shape == i) { shape = i } }
+        }
+        LabeledSlider(if (shape == 1) "Diamètre" else "Largeur", w, 0.1f..8f, { "%.2f m".format(it) }) { w = it; if (shape == 1) d = it }
+        if (shape != 1) LabeledSlider("Profondeur", d, 0.1f..8f, { "%.2f m".format(it) }) { d = it }
+        LabeledSlider("Hauteur", h, 0.05f..6f, { "%.2f m".format(it) }) { h = it }
+        Text("Couleur", fontSize = 12.sp); TintRow(tint) { tint = it }
+        ToolBtn(Ico.SAVE, "Enregistrer dans Mes objets", false, Modifier.fillMaxWidth()) {
+            val nm = name.trim()
+            if (nm.isEmpty()) Toast.makeText(ctx, "Donnez un nom à votre objet", Toast.LENGTH_SHORT).show()
+            else {
+                val li = LibItem(nm, DecoType.CUSTOM, w, if (shape == 1) w else d, h, shape, tint)
+                Library.add(li); Store.saveLibrary(ctx); p.tplLib = li; creating = false
+                Toast.makeText(ctx, "« " + nm + " » ajouté à Mes objets. Touchez le plan pour le poser.", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -551,13 +652,30 @@ fun DecoCatalog(p: Project) {
 
 @Composable
 fun DecoPanel(d: Deco, p: Project, onChange: (Deco) -> Unit) {
-    Text(d.type.icon + " " + d.type.label, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    val ctx = LocalContext.current
+    val roofWin = d.type == DecoType.ROOF_WIN
+    Text(d.type.icon + " " + d.label, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    if (d.type == DecoType.CUSTOM) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            CUSTOM_SHAPES.forEachIndexed { i, nm -> Chip(nm, d.shape == i) { onChange(d.copy(shape = i)) } }
+        }
+    }
     LabeledSlider("Largeur", d.w, 0.1f..8f, { "%.2f m".format(it) }) { onChange(d.copy(w = it)) }
-    LabeledSlider("Profondeur", d.d, 0.1f..8f, { "%.2f m".format(it) }) { onChange(d.copy(d = it)) }
-    LabeledSlider("Hauteur", d.h, 0.05f..6f, { "%.2f m".format(it) }) { onChange(d.copy(h = it)) }
-    LabeledSlider("Rotation", d.rot, 0f..360f, { "${it.roundToInt()}°" }) { onChange(d.copy(rot = it)) }
-    Text("Couleur", fontSize = 12.sp); TintRow(d.tint) { onChange(d.copy(tint = it)) }
-    ToolBtn(Ico.COPY, "Dupliquer", false, Modifier.width(92.dp)) { p.duplicateDeco(d.id) }
+    LabeledSlider(if (roofWin) "Longueur" else "Profondeur", d.d, 0.1f..8f, { "%.2f m".format(it) }) { onChange(d.copy(d = it)) }
+    if (!roofWin) {
+        LabeledSlider("Hauteur", d.h, 0.05f..6f, { "%.2f m".format(it) }) { onChange(d.copy(h = it)) }
+        LabeledSlider("Hauteur de pose", d.z, 0f..4f, { "%.2f m".format(it) }) { onChange(d.copy(z = it)) }
+        LabeledSlider("Rotation", d.rot, 0f..360f, { "${it.roundToInt()}°" }) { onChange(d.copy(rot = it)) }
+        Text("Couleur", fontSize = 12.sp); TintRow(d.tint) { onChange(d.copy(tint = it)) }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        ToolBtn(Ico.COPY, "Dupliquer", false, Modifier.width(92.dp)) { p.duplicateDeco(d.id) }
+        if (!roofWin) ToolBtn(Ico.SAVE, "Garder dans Mes objets", false, Modifier.width(150.dp)) {
+            val nm = if (d.type == DecoType.CUSTOM) d.label else d.type.label + " (à moi)"
+            Library.add(LibItem(nm, d.type, d.w, d.d, d.h, d.shape, d.tint, d.z)); Store.saveLibrary(ctx)
+            Toast.makeText(ctx, "« " + nm + " » enregistré dans Mes objets", Toast.LENGTH_SHORT).show()
+        }
+    }
 }
 
 @Composable
@@ -1020,7 +1138,7 @@ fun PropsPanel(
         tool == Tool.WALL -> { title = "Mur"; hint = "Choisissez la forme puis tracez au doigt" }
         tool == Tool.SLAB -> { title = "Dalle"; hint = "Choisissez la forme puis tracez" }
         tool == Tool.SURFACE -> { title = "Gazon, tapis, sols"; hint = "Choisissez la forme puis tracez" }
-        tool == Tool.DECO -> { title = "Décoration"; hint = "Meubles, plantes, extérieur" }
+        tool == Tool.DECO -> { title = "Décoration"; hint = "Meubles, plantes, véhicules, luminaires, vos objets" }
         tool == Tool.TEXT -> { title = "Texte"; hint = "Touchez le plan pour écrire (Douche, Fenêtre, Salon…). Touchez un texte pour le choisir, retouchez-le pour le modifier." }
         tool == Tool.DRAW -> {
             title = "Dessin · " + listOf("Polyligne", "Arc", "Hachure", "Étiquette")[p.drawMode.coerceIn(0, 3)]
@@ -1116,7 +1234,7 @@ fun PropsPanel(
             tool == Tool.TEXT -> TextPanel(p.tplText, false, { n -> p.tplText = n }) {}
             tool == Tool.COLUMN -> ColumnPanel(p.tplCol) { p.tplCol = it }
             tool == Tool.DOOR -> OpeningPanel(p.tplDoor) { p.tplDoor = it }
-            tool == Tool.WINDOW -> OpeningPanel(p.tplWin) { p.tplWin = it }
+            tool == Tool.WINDOW -> WindowToolPanel(p)
             tool == Tool.STAIR -> StairPanel(p.tplStair) { p.tplStair = it }
             tool == Tool.ENTRY -> StairPanel(p.tplEntry) { p.tplEntry = it }
         }
@@ -1663,6 +1781,7 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
     LaunchedEffect(projName) {
         while (true) { kotlinx.coroutines.delay(45_000L); Session.autosave(ctx) }
     }
+    LaunchedEffect(Unit) { Store.loadLibrary(ctx) }
     val hide = full && tab == 0
 
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
@@ -1959,7 +2078,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                             Tool.SELECT, Tool.DUPLICATE, Tool.TRANSFORM -> p.toggleSel(p.pick(w.x, w.y))
                             Tool.MEASURE -> p.measureTap(w.x, w.y)
                             Tool.COLUMN -> p.addColumn(w.x, w.y)
-                            Tool.DECO -> p.addDeco(w.x, w.y)
+                            Tool.DECO -> p.addDeco(w.x, w.y)?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show() }
                             Tool.TEXT -> p.textTap(w.x, w.y)
                             Tool.DRAW -> p.drawTap(w.x, w.y)?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
                             Tool.TRIM -> Toast.makeText(ctx, p.trimTap(w.x, w.y), Toast.LENGTH_SHORT).show()
@@ -1968,7 +2087,11 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                                     ?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
                             } else p.pegTap(w.x, w.y, maxOf(0.3f, 26.dp.toPx() / scale))
                             Tool.DOOR -> if (!p.addOpening(w.x, w.y, OType.DOOR)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
-                            Tool.WINDOW -> if (!p.addOpening(w.x, w.y, OType.WINDOW)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
+                            Tool.WINDOW -> when (p.winPose) {
+                                1 -> Toast.makeText(ctx, p.addCornerWindow(w.x, w.y), Toast.LENGTH_SHORT).show()
+                                2 -> p.addDeco(w.x, w.y, DecoType.ROOF_WIN)?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show() }
+                                else -> if (!p.addOpening(w.x, w.y, OType.WINDOW)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
+                            }
                             Tool.STAIR -> p.addStair(w.x, w.y, false)
                             Tool.ENTRY -> p.addStair(w.x, w.y, true)
                             else -> p.erase(w.x, w.y)
@@ -2001,14 +2124,14 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                             DKind.HATCH -> "Hachure · %.2f m²".format(polyArea(d.pts))
                         }
                     }
-                    is Sel.O -> p.openings.firstOrNull { it.id == ss.id }?.let { "Larg. %.2f m · H %.2f m · Allège %.2f m".format(it.w, it.h, it.sill) }
+                    is Sel.O -> p.openings.firstOrNull { it.id == ss.id }?.let { (if (it.kind != OKind.BATTANT) it.kind.label + " · " else "") + "Larg. %.2f m · H %.2f m · Allège %.2f m".format(it.w, it.h, it.sill) }
                     is Sel.C -> p.columns.firstOrNull { it.id == ss.id }?.let { "%d × %d cm · H %.2f m".format((it.size * 100).roundToInt(), (it.depth * 100).roundToInt(), it.h) }
                     is Sel.S -> p.slabs.firstOrNull { it.id == ss.id }?.let { sl ->
                         val bw = sl.pts.maxOf { q -> q.first } - sl.pts.minOf { q -> q.first }
                         val bd = sl.pts.maxOf { q -> q.second } - sl.pts.minOf { q -> q.second }
                         "%.2f × %.2f m · Ép. %d cm · %.1f m²".format(bw, bd, (sl.t * 100).roundToInt(), polyArea(sl.pts))
                     }
-                    is Sel.D -> p.decos.firstOrNull { it.id == ss.id }?.let { "%.2f × %.2f m · H %.2f m".format(it.w, it.d, it.h) }
+                    is Sel.D -> p.decos.firstOrNull { it.id == ss.id }?.let { (if (it.type == DecoType.CUSTOM) it.name + " · " else "") + "%.2f × %.2f m · H %.2f m".format(it.w, it.d, it.h) }
                     is Sel.L -> p.texts.firstOrNull { it.id == ss.id }?.let { tx ->
                         val one = tx.text.replace('\n', ' ')
                         (if (one.length > 18) one.take(17) + "…" else one) + " · " + (tx.size * 100).roundToInt() + " cm"
