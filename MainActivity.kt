@@ -341,7 +341,9 @@ fun ShapeSizeRow(p: Project, tool: Tool, forme: Forme) {
                     val x0 = ((p.viewCenter.first - w / 2) * 10).roundToInt() / 10f
                     val y0 = ((p.viewCenter.second - d / 2) * 10).roundToInt() / 10f
                     val pts = formePoints(forme, x0, y0, x0 + w, y0 + d)
-                    if (p.subtractOn) {
+                    if (tool == Tool.BEAM || tool == Tool.RAIL) {
+                        p.addBarreShape(if (tool == Tool.BEAM) BarKind.POUTRE else BarKind.GARDE_CORPS, pts, forme != Forme.LINE)?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
+                    } else if (p.subtractOn) {
                         Toast.makeText(ctx, if (tool == Tool.WALL) p.subtractFromWalls(pts) else p.subtractFromSlabs(pts, tool == Tool.SURFACE), Toast.LENGTH_LONG).show()
                     } else if (tool == Tool.WALL) p.addWalls(p.outlineWalls(pts, p.tplWall, forme != Forme.LINE)) else if (tool == Tool.SURFACE) p.addSurface(pts) else p.addSlab(pts)
                 }
@@ -547,6 +549,18 @@ fun WindowToolPanel(p: Project) {
 @Composable
 fun SlabPanel(sl: Slab, p: Project? = null, onChange: (Slab) -> Unit) {
     val surf = sl.name != "Dalle"
+    if (!surf) {
+        Text("Genre", fontSize = 12.sp)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SlabSub.values().forEach { sb ->
+                Chip(sb.label, sl.sub == sb) {
+                    val lvl = if (sl.pts.size >= 3) sl.lv else (p?.level ?: 0)
+                    onChange(slabWithSub(sl, sb, lvl, p?.walls?.filter { it.lv == lvl }?.maxOfOrNull { it.h }))
+                }
+            }
+        }
+        if (sl.sub == SlabSub.PLAFOND) Text("Le plafond se pose en haut des murs de l'étage. En 3D il cache l'intérieur : le bouton « Plafonds » des réglages 3D le masque.", fontSize = 12.sp, color = Color(0xFF455A64))
+    }
     if (surf) {
         Text("Type de surface", fontSize = 12.sp)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -562,12 +576,53 @@ fun SlabPanel(sl: Slab, p: Project? = null, onChange: (Slab) -> Unit) {
         LabeledSlider("Largeur (Y)", bd, 0.3f..30f, { "%.2f m".format(it) }) { p.resizeSlab(sl.id, null, it) }
     }
     LabeledSlider("Épaisseur", sl.t, if (surf) 0.005f..0.10f else 0.05f..0.5f, { "${(it * 100).roundToInt()} cm" }) { onChange(sl.copy(t = it)) }
-    LabeledSlider("Niveau (bas)", sl.z, 0f..6f, { "%.2f m".format(it) }) { onChange(sl.copy(z = it)) }
-    if (!surf) { Text("Matériau", fontSize = 12.sp); MatRow(SLAB_MATS, sl.mat) { onChange(sl.copy(mat = it)) } }
+    LabeledSlider("Niveau (bas)", sl.z, (if (surf) 0f else -0.5f)..6f, { "%.2f m".format(it) }) { onChange(sl.copy(z = it)) }
+    if (!surf) { Text("Matériau", fontSize = 12.sp); MatRow(if (sl.sub == SlabSub.PLAFOND) listOf(Mat.ENDUIT, Mat.BOIS, Mat.PVC) else SLAB_MATS, sl.mat) { onChange(sl.copy(mat = it)) } }
     Text("Couleur", fontSize = 12.sp); TintRow(sl.tint) { onChange(sl.copy(tint = it)) }
+    if (!surf && sl.sub != SlabSub.PLAFOND) {
+        LabeledSlider("Garde-corps", sl.rail, 0f..1.5f, { if (it < 0.05f) "aucun" else "%.2f m".format(it) }) { onChange(sl.copy(rail = if (it < 0.05f) 0f else it)) }
+        if (sl.rail > 0f) {
+            Text("Garnissage du garde-corps (le côté contre un mur n'en a pas)", fontSize = 12.sp)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                RailStyle.values().forEach { st -> Chip(st.label, sl.railStyle == st) { onChange(sl.copy(railStyle = st)) } }
+            }
+        }
+    }
     if (p != null && sl.pts.size >= 3) {
         CutRow(if (surf) "Couper la surface à une mesure" else "Couper la dalle à une mesure", "1", "verticale (depuis la gauche)" to "horizontale (depuis le haut)") { v, horizontal -> p.cutSlab(sl.id, v, !horizontal) }
     }
+}
+
+/** Réglages d'une poutre ou d'un garde-corps. p = null : réglages des prochains éléments tracés. */
+@Composable
+fun BarrePanel(b: Barre, p: Project? = null, onChange: (Barre) -> Unit) {
+    val beam = b.kind == BarKind.POUTRE
+    if (!beam) {
+        Text("Garnissage", fontSize = 12.sp)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            RailStyle.values().forEach { st ->
+                Chip(st.label, b.style == st) {
+                    val w = if (st == RailStyle.PLEIN) kotlin.math.max(b.w, 0.12f) else if (b.style == RailStyle.PLEIN) 0.05f else b.w
+                    onChange(b.copy(style = st, w = w))
+                }
+            }
+        }
+    }
+    if (p != null && b.len > 0.01f) LabeledSlider("Longueur", b.len, 0.2f..20f, { "%.2f m".format(it) }) { p.resizeBarre(b.id, it) }
+    if (beam) {
+        LabeledSlider("Largeur", b.w, 0.08f..0.8f, { "${(it * 100).roundToInt()} cm" }) { onChange(b.copy(w = it)) }
+        LabeledSlider("Hauteur", b.h, 0.1f..1.2f, { "${(it * 100).roundToInt()} cm" }) { onChange(b.copy(h = it)) }
+        LabeledSlider("Dessous à", b.z, 0f..6f, { "%.2f m".format(it) }) { onChange(b.copy(z = it)) }
+        if (p == null) Text("Tant que le dessous reste à 2,20 m, la poutre se cale sous le haut des murs de l'étage.", fontSize = 12.sp, color = Color(0xFF455A64))
+    } else {
+        val plein = b.style == RailStyle.PLEIN
+        LabeledSlider("Hauteur", b.h, 0.5f..1.5f, { "%.2f m".format(it) }) { onChange(b.copy(h = it)) }
+        LabeledSlider(if (plein) "Épaisseur" else "Poteaux", b.w, (if (plein) 0.08f else 0.03f)..(if (plein) 0.4f else 0.15f), { "${(it * 100).roundToInt()} cm" }) { onChange(b.copy(w = it)) }
+        LabeledSlider("Pied à", b.z, -0.5f..6f, { "%.2f m".format(it) }) { onChange(b.copy(z = it)) }
+    }
+    Text("Matériau", fontSize = 12.sp)
+    MatRow(if (beam) STRUCT_MATS else listOf(Mat.ACIER, Mat.ALU, Mat.BOIS, Mat.BETON), b.mat) { onChange(b.copy(mat = it)) }
+    Text("Couleur", fontSize = 12.sp); TintRow(b.tint) { onChange(b.copy(tint = it)) }
 }
 
 @Composable
@@ -1013,7 +1068,7 @@ fun FormeRow(sel: Forme, options: List<Forme>, onPick: (Forme) -> Unit) {
 }
 
 /** Outils dont on peut choisir plusieurs éléments d'un coup (avec « Choisir » dans le panneau de l'outil). */
-private val PICKABLE = setOf(Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.COLUMN, Tool.DOOR, Tool.WINDOW, Tool.STAIR, Tool.ENTRY, Tool.DECO, Tool.TEXT, Tool.PEG, Tool.DRAW)
+private val PICKABLE = setOf(Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.COLUMN, Tool.DOOR, Tool.WINDOW, Tool.STAIR, Tool.ENTRY, Tool.DECO, Tool.TEXT, Tool.PEG, Tool.DRAW, Tool.BEAM, Tool.RAIL)
 
 /** Tout choisir / Aucun, et choisir d'un coup tous les murs, toutes les portes, toutes les fenêtres… du niveau. */
 @Composable
@@ -1022,7 +1077,7 @@ fun SelectionBar(p: Project, tool: Tool) {
     val n = p.countKind(kind)
     val kinds = listOf(
         Tool.WALL to "Murs", Tool.DOOR to "Portes", Tool.WINDOW to "Fenêtres", Tool.COLUMN to "Poteaux", Tool.SLAB to "Dalles",
-        Tool.SURFACE to "Gazon", Tool.DECO to "Objets", Tool.STAIR to "Escaliers", Tool.ENTRY to "Marches", Tool.TEXT to "Textes", Tool.DRAW to "Dessins", Tool.PEG to (if (p.pegMode == 1) "Axes" else "Piquets")
+        Tool.SURFACE to "Gazon", Tool.DECO to "Objets", Tool.STAIR to "Escaliers", Tool.ENTRY to "Marches", Tool.TEXT to "Textes", Tool.DRAW to "Dessins", Tool.BEAM to "Poutres", Tool.RAIL to "Garde-corps", Tool.PEG to (if (p.pegMode == 1) "Axes" else "Piquets")
     )
     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Chip("Tout choisir ($n)", false) { p.selectKind(kind) }
@@ -1130,14 +1185,17 @@ fun PropsPanel(
         sel is Sel.L -> { title = "Texte choisi"; deletable = true }
         sel is Sel.P -> { title = "Piquet " + (p.pegs.firstOrNull { it.id == sel.id }?.name ?: "") + " choisi"; deletable = true }
         sel is Sel.X -> { title = "Axe " + (p.axes.firstOrNull { it.id == sel.id }?.name ?: "") + " choisi"; deletable = true }
+        sel is Sel.B -> { title = if (p.barres.firstOrNull { it.id == sel.id }?.kind == BarKind.GARDE_CORPS) "Garde-corps choisi" else "Poutre choisie"; deletable = true }
         sel is Sel.G -> { title = when (p.drawings.firstOrNull { it.id == sel.id }?.kind) { DKind.ARC -> "Arc choisi"; DKind.HATCH -> "Hachure choisie"; else -> "Polyligne choisie" }; deletable = true }
         sel is Sel.T -> { title = if (p.stairs.firstOrNull { it.id == sel.id }?.kind?.entry == true) "Marches d'entrée choisies" else "Escalier choisi"; deletable = true }
         tool == Tool.SELECT -> { title = "Choisir"; hint = "Touchez des éléments pour les choisir (plusieurs possible). Retouchez-en un pour le retirer." }
         tool == Tool.MOVE -> { title = "Déplacer"; hint = "Faites glisser un élément. Si plusieurs sont choisis, touchez l'un d'eux : tous bougent ensemble. À deux doigts : zoom et déplacement de la vue." }
         choosing -> { title = "Choisir · " + tool.label; hint = "Touchez pour choisir (plusieurs possible). Retouchez pour retirer." }
         tool == Tool.WALL -> { title = "Mur"; hint = "Choisissez la forme puis tracez au doigt" }
-        tool == Tool.SLAB -> { title = "Dalle"; hint = "Choisissez la forme puis tracez" }
+        tool == Tool.SLAB -> { title = p.tplSlab.sub.label; hint = "Choisissez la forme puis tracez" }
         tool == Tool.SURFACE -> { title = "Gazon, tapis, sols"; hint = "Choisissez la forme puis tracez" }
+        tool == Tool.BEAM -> { title = "Poutre"; hint = "Choisissez la forme puis tracez au doigt : la poutre se pose sous le haut des murs de l'étage" }
+        tool == Tool.RAIL -> { title = "Garde-corps"; hint = "Tracez-le le long d'un balcon, d'un palier ou d'un escalier" }
         tool == Tool.DECO -> { title = "Décoration"; hint = "Meubles, plantes, véhicules, luminaires, vos objets" }
         tool == Tool.TEXT -> { title = "Texte"; hint = "Touchez le plan pour écrire (Douche, Fenêtre, Salon…). Touchez un texte pour le choisir, retouchez-le pour le modifier." }
         tool == Tool.DRAW -> {
@@ -1208,6 +1266,7 @@ fun PropsPanel(
                 if (tool == Tool.TEXT && !choosing) MovePad(p)
             }
             sel is Sel.G -> p.drawings.firstOrNull { it.id == sel.id }?.let { DessinPanel(it, p) }
+            sel is Sel.B -> p.barres.firstOrNull { it.id == sel.id }?.let { BarrePanel(it, p) { n -> p.updateBarre(n) } }
             sel is Sel.P -> PegPanel(p, p.pegs.firstOrNull { it.id == sel.id }, tool == Tool.PEG && !choosing)
             sel is Sel.X -> AxePanel(p, p.axes.firstOrNull { it.id == sel.id }, tool == Tool.PEG && !choosing)
             tool == Tool.SELECT || tool == Tool.MOVE || choosing -> {}
@@ -1220,10 +1279,16 @@ fun PropsPanel(
                 ShapeSizeRow(p, tool, forme)
                 WallPanel(p.tplWall) { p.tplWall = it }
             }
+            tool == Tool.BEAM || tool == Tool.RAIL -> {
+                FormeRow(forme, Forme.values().toList(), onForme)
+                Chip("Équerre auto 90° : " + (if (p.squareOn) "oui" else "non"), p.squareOn) { p.squareOn = !p.squareOn }
+                ShapeSizeRow(p, tool, forme)
+                if (tool == Tool.BEAM) BarrePanel(p.tplBeam, null) { p.tplBeam = it } else BarrePanel(p.tplRail, null) { p.tplRail = it }
+            }
             tool == Tool.SLAB -> {
                 FormeRow(forme, Forme.values().filter { it != Forme.LINE }, onForme)
                 ShapeSizeRow(p, tool, forme)
-                SlabPanel(p.tplSlab) { p.tplSlab = it }
+                SlabPanel(p.tplSlab, p) { p.tplSlab = it }
             }
             tool == Tool.SURFACE -> {
                 FormeRow(forme, Forme.values().filter { it != Forme.LINE }, onForme)
@@ -1763,6 +1828,7 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
     var panelOpen by remember { mutableStateOf(false) }     // panneau de réglages du plan : fermé au départ
     var panelBig by remember { mutableStateOf(false) }
     var texts3d by remember { mutableStateOf(true) }        // textes écrits sur le plan, visibles en 3D
+    var ceil3d by remember { mutableStateOf(Render.ceilings) }     // plafonds visibles en 3D
     var real3d by remember { mutableStateOf(Render.realistic) }   // rendu réaliste (soleil, ombres, herbe) ou rendu simple
     var pegs3d by remember { mutableStateOf(true) }         // piquets de piquetage, visibles en 3D
     var dims3d by remember { mutableIntStateOf(0) }         // mesures en 3D : 0 aucune, 1 principales, 2 avec le détail des murs
@@ -1878,6 +1944,7 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                             FloatChip(null, "Réaliste", real3d) { real3d = !real3d; Render.realistic = real3d }
                         }
                         if (project.texts.any { it.show != 1 }) FloatChip(Ico.TEXT, "Textes", texts3d) { texts3d = !texts3d }
+                        if (project.slabs.any { it.sub == SlabSub.PLAFOND }) FloatChip(Ico.CEILING, "Plafonds", ceil3d) { ceil3d = !ceil3d; Render.ceilings = ceil3d }
                         if (project.pegs.isNotEmpty() || project.axes.isNotEmpty()) {
                             val lab = if (project.axes.isEmpty()) "Piquets" else if (project.pegs.isEmpty()) "Axes" else "Piquets et axes"
                             FloatChip(Ico.PEG, lab, pegs3d) { pegs3d = !pegs3d }
@@ -1929,9 +1996,11 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
         }
         if (tab == 0 && !hide) {
             PropsPanel(project, tool, forme, onForme, pickMode, { pickMode = it }, panelOpen, { panelOpen = it }, panelBig, { panelBig = it })
-            ToolRail(tool) { t ->
+            ToolRail(tool, project.tplSlab.sub) { d ->
+                val t = d.tool
                 tool = t
                 pickMode = false
+                if (d.sub != null) project.setSlabSub(d.sub)
                 if (t != Tool.SELECT && t != Tool.MOVE && t != Tool.DUPLICATE && t != Tool.TRANSFORM) project.sel = null
                 if (t != Tool.MEASURE) project.clearMeasures()
             }
@@ -2017,7 +2086,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                         if (tool == Tool.PEG && p.pegMode == 1) p.toggleSel(p.axeSelAt(w.x, w.y, scale / (minOf(vs.width, vs.height).coerceAtLeast(1) / 900f)))
                         else p.toggleSel(p.pick(w.x, w.y, only = tool))
                     }
-                    tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE -> detectDragGestures(
+                    tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE || tool == Tool.BEAM || tool == Tool.RAIL -> detectDragGestures(
                         onDragStart = { o ->
                             val w = toW(o); val (x, y) = p.snap(w.x, w.y)
                             anchor = Offset(x, y); draftPts = emptyList(); draft = emptyList()
@@ -2039,13 +2108,15 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                             val pts = formePoints(forme, anchor.x, anchor.y, x, y)
                             draftPts = pts
                             draft = if (tool == Tool.WALL) outline(pts, p.tplWall, forme != Forme.LINE)
+                                    else if (tool == Tool.BEAM) outline(pts, p.tplWall.copy(t = p.tplBeam.w), forme != Forme.LINE)
+                                    else if (tool == Tool.RAIL) outline(pts, p.tplWall.copy(t = kotlin.math.max(p.tplRail.w, 0.08f)), forme != Forme.LINE)
                                     else outline(pts, p.tplWall.copy(t = 0.06f), true)
                         },
                         onDragEnd = {
                             val pts = draftPts
                             val bw = if (pts.isEmpty()) 0f else pts.maxOf { it.first } - pts.minOf { it.first }
                             val bh = if (pts.isEmpty()) 0f else pts.maxOf { it.second } - pts.minOf { it.second }
-                            if (p.subtractOn) {
+                            if (p.subtractOn && tool != Tool.BEAM && tool != Tool.RAIL) {
                                 if (pts.size >= 3 && bw >= 0.1f && bh >= 0.1f) {
                                     val msg = if (tool == Tool.WALL) p.subtractFromWalls(pts) else p.subtractFromSlabs(pts, tool == Tool.SURFACE)
                                     Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
@@ -2055,6 +2126,10 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                             } else if (tool == Tool.WALL) {
                                 if (forme == Forme.LINE) { if (hypot(bw, bh) > 0.1f) p.addWalls(outline(pts, p.tplWall, false)) }
                                 else if (bw >= 0.3f && bh >= 0.3f) p.addWalls(outline(pts, p.tplWall, true))
+                            } else if (tool == Tool.BEAM || tool == Tool.RAIL) {
+                                val kd = if (tool == Tool.BEAM) BarKind.POUTRE else BarKind.GARDE_CORPS
+                                if (forme == Forme.LINE) { if (hypot(bw, bh) > 0.1f) p.addBarreShape(kd, pts, false) }
+                                else if (bw >= 0.3f && bh >= 0.3f) p.addBarreShape(kd, pts, true)
                             } else if (pts.size >= 3 && bw >= 0.3f && bh >= 0.3f) {
                                 if (tool == Tool.SURFACE) p.addSurface(pts) else p.addSlab(pts)
                             }
@@ -2149,6 +2224,10 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                         val t = p.axeThickness(a)
                         "Axe " + a.name + " · %.2f m".format(hypot(a.x2 - a.x1, a.y2 - a.y1)) + (if (t > 0f) " · mur de " + cmTxt(t) + " cm" else " · axe libre")
                     }
+                    is Sel.B -> p.barres.firstOrNull { it.id == ss.id }?.let { b ->
+                        if (b.kind == BarKind.POUTRE) "Poutre %d × %d cm · Long. %s · dessous à %.2f m".format((b.w * 100).roundToInt(), (b.h * 100).roundToInt(), fmtM(b.len, p.mmOn), b.z)
+                        else "Garde-corps %s · H %.2f m · Long. %s".format(b.style.label.lowercase(), b.h, fmtM(b.len, p.mmOn))
+                    }
                     is Sel.T -> p.stairs.firstOrNull { it.id == ss.id }?.let { st ->
                         if (st.kind.entry) "%s · %d marches · Palier %.2f m".format(st.kind.label, st.steps, st.landing)
                         else "%s · %d marches · Montée %.2f m".format(st.kind.label, st.steps, st.rise)
@@ -2157,7 +2236,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                 if (info != null) InfoPill(info, 0xD92E7D32)
             }
             if (tool == Tool.MEASURE && p.measureInfo.isNotEmpty()) InfoPill(p.measureInfo, 0xDDD81B60, 3)
-            if (draftPts.size >= 2 && (tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE)) {
+            if (draftPts.size >= 2 && (tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE || tool == Tool.BEAM || tool == Tool.RAIL)) {
                 val bw = draftPts.maxOf { it.first } - draftPts.minOf { it.first }
                 val bh = draftPts.maxOf { it.second } - draftPts.minOf { it.second }
                 val th = (p.tplWall.t * 100).roundToInt()
@@ -2165,6 +2244,8 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                     val a = draftPts[0]; val b = draftPts[1]
                     val ang = ((Math.toDegrees(atan2((b.second - a.second).toDouble(), (b.first - a.first).toDouble())) + 360.0) % 360.0).roundToInt()
                     "Long. " + fmtM(hypot(bw, bh), p.mmOn) + " · Angle %d° · Ép. %d cm".format(ang, th) + (if (square) " · 90° ✔" else "")
+                } else if (tool == Tool.BEAM || tool == Tool.RAIL) {
+                    if (forme == Forme.LINE) "Long. " + fmtM(hypot(bw, bh), p.mmOn) else "%.2f × %.2f m".format(bw, bh)
                 } else if (tool == Tool.SLAB || tool == Tool.SURFACE) {
                     "%.2f × %.2f m · %.1f m²".format(bw, bh, polyArea(draftPts))
                 } else {

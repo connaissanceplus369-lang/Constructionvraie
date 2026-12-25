@@ -111,6 +111,7 @@ object Render {
                 if (col.round) c.drawOval(r, gp) else c.drawRect(r, gp)
             }
         }
+        val slabTags = ArrayList<RectF>()                                   // étiquettes de dalles : les cotes de murs les contournent
         for (sl in p.slabs) {
             if (sl.lv != lvl) continue
             if (sl.pts.size < 3) continue
@@ -119,11 +120,26 @@ object Render {
                 close()
             }
             val bc = sl.mat.base
-            c.drawPath(path, paint(Color.argb(if (sl.name != "Dalle") 200 else 110, Color.red(bc), Color.green(bc), Color.blue(bc))))
-            c.drawPath(path, paint(0xFF607D8B.toInt(), Paint.Style.STROKE, 2f * u))
+            val ceiling = sl.sub == SlabSub.PLAFOND
+            c.drawPath(path, paint(Color.argb(if (sl.name != "Dalle") 200 else if (ceiling) 45 else 110, Color.red(bc), Color.green(bc), Color.blue(bc))))
+            c.drawPath(path, paint(if (ceiling) 0xFF90A4AE.toInt() else 0xFF607D8B.toInt(), Paint.Style.STROKE, 2f * u).apply {
+                if (ceiling) pathEffect = DashPathEffect(floatArrayOf(4f * u, 6f * u), 0f)
+            })
+            // garde-corps du balcon : un trait épais sur chaque côté libre, avec un poteau à chaque bout
+            if (sl.rail > 0f) {
+                val rp = paint(0xFF37474F.toInt(), Paint.Style.STROKE, 3.4f * u)
+                val dp = paint(0xFF37474F.toInt())
+                for ((a, b) in p.railEdges(sl)) {
+                    c.drawLine(sx(a.first), sy(a.second), sx(b.first), sy(b.second), rp)
+                    c.drawCircle(sx(a.first), sy(a.second), 3.6f * u, dp); c.drawCircle(sx(b.first), sy(b.second), 3.6f * u, dp)
+                }
+            }
             if (Sel.S(sl.id) in sels) c.drawPath(path, hi)
             val mx = sl.pts.map { it.first }.average().toFloat(); val my = sl.pts.map { it.second }.average().toFloat()
-            c.drawText("${sl.name} %.1f m²".format(polyArea(sl.pts)), sx(mx), sy(my), ap)
+            val slTxt = "${if (sl.name == "Dalle") sl.sub.label else sl.name} %.1f m²".format(polyArea(sl.pts))
+            c.drawText(slTxt, sx(mx), sy(my), ap)
+            val slW = ap.measureText(slTxt) / 2f + 4f
+            slabTags.add(RectF(sx(mx) - slW, sy(my) - 22f * u, sx(mx) + slW, sy(my) + 8f * u))
         }
         drawDessins(c, p, lvl, u, s, sels, { v -> sx(v) }, { v -> sy(v) }, true)
         for (wl in p.walls) {
@@ -141,6 +157,27 @@ object Render {
         }
         for (wl in p.walls) {
             if (wl.lv == lvl && Sel.W(wl.id) in sels) c.drawPath(quad(corners(p, wl)), hi)
+        }
+        // poutres (au-dessus du plan de coupe : en tirets) et garde-corps (trait plein avec poteaux)
+        for (b in p.barres) {
+            if (b.lv != lvl) continue
+            val l = b.len; if (l < 0.01f) continue
+            val ux = (b.bx - b.ax) / l; val uy = (b.by - b.ay) / l
+            val hw = if (b.kind == BarKind.POUTRE) b.w / 2 else max(b.w, 0.12f) / 2
+            val nx = -uy * hw; val ny = ux * hw
+            val bp = Path().apply {
+                moveTo(sx(b.ax + nx), sy(b.ay + ny)); lineTo(sx(b.bx + nx), sy(b.by + ny)); lineTo(sx(b.bx - nx), sy(b.by - ny)); lineTo(sx(b.ax - nx), sy(b.ay - ny)); close()
+            }
+            if (b.kind == BarKind.POUTRE) {
+                c.drawPath(bp, paint(Color.argb(70, 109, 76, 65)))
+                c.drawPath(bp, paint(0xFF6D4C41.toInt(), Paint.Style.STROKE, 1.8f * u).apply { pathEffect = DashPathEffect(floatArrayOf(9f * u, 6f * u), 0f) })
+            } else {
+                c.drawLine(sx(b.ax), sy(b.ay), sx(b.bx), sy(b.by), paint(0xFF37474F.toInt(), Paint.Style.STROKE, max(4.6f * max(u, 0.85f), b.w * s)))
+                val n = ceil(l / 1.2f).toInt().coerceAtLeast(1)
+                val dp = paint(0xFF37474F.toInt())
+                for (k in 0..n) c.drawCircle(sx(b.ax + (b.bx - b.ax) * k / n), sy(b.ay + (b.by - b.ay) * k / n), 5.2f * max(u, 0.85f), dp)
+            }
+            if (Sel.B(b.id) in sels) c.drawPath(bp, hi)
         }
         val white = paint(Color.WHITE)
         val line = paint(0xFF1E88E5.toInt(), Paint.Style.STROKE, 2.5f * u)
@@ -367,6 +404,15 @@ object Render {
         // zones à ne pas recouvrir : le débattement de chaque porte (du côté où elle s'ouvre), celui des fenêtres à deux battants
         // et la flèche des coulissants
         val avoid = ArrayList<RectF>()
+        avoid.addAll(slabTags)
+        // poutres droites (à peu près horizontales ou verticales à l'écran) : les cotes de murs ne les recouvrent pas
+        for (b in p.barres) {
+            if (b.lv != lvl || b.kind != BarKind.POUTRE || b.len < 0.01f) continue
+            val bx0 = sx(min(b.ax, b.bx) - b.w / 2); val bx1 = sx(max(b.ax, b.bx) + b.w / 2)
+            val by0 = sy(min(b.ay, b.by) - b.w / 2); val by1 = sy(max(b.ay, b.by) + b.w / 2)
+            val bw = abs(bx1 - bx0); val bh = abs(by1 - by0)
+            if (min(bw, bh) <= 0.35f * max(bw, bh)) avoid.add(RectF(min(bx0, bx1), min(by0, by1), max(bx0, bx1), max(by0, by1)))
+        }
         for (o in p.openings) {
             val okd = if (o.shape == OShape.RECT) o.kind else OKind.BATTANT
             val depth = when {
@@ -980,6 +1026,8 @@ object Render {
     // ------------------------------------------------------------------ rendu réaliste (lumière, ombres, sol, horizon)
     /** Vrai : la 3D est éclairée par le soleil (ombres portées, herbe, horizon). Faux : l'ancien rendu simple. */
     var realistic = true
+    /** Afficher les plafonds en 3D (ils cachent l'intérieur vu d'en haut). */
+    var ceilings = true
 
     private const val SUN_X = 0.42f
     private const val SUN_Y = -0.52f
@@ -1151,6 +1199,7 @@ object Render {
         DecoCat.SALON -> 0xFFD7CCC8.toInt(); DecoCat.CHAMBRE -> 0xFFE8DCC4.toInt(); DecoCat.CUISINE -> 0xFFEEEEEE.toInt()
         DecoCat.BAIN -> 0xFFD6EEF7.toInt(); DecoCat.JARDIN -> 0xFFC5E1A5.toInt(); DecoCat.EXT -> 0xFFCFD8DC.toInt()
         DecoCat.VEH -> 0xFFCFD8DC.toInt(); DecoCat.LUM -> 0xFFFFF59D.toInt(); DecoCat.TOIT -> 0xFFBBDEFB.toInt(); DecoCat.MINE -> 0xFFE1BEE7.toInt()
+        DecoCat.FORME -> 0xFFDDE3E8.toInt()
     }
 
     private fun cl(v: Long): Int = v.toInt()
@@ -1165,7 +1214,7 @@ object Render {
         else -> when (t.cat) {
             DecoCat.SALON -> cl(0xFF7A8EA3); DecoCat.CHAMBRE -> cl(0xFFC8B79E); DecoCat.CUISINE -> cl(0xFFE0E0E0)
             DecoCat.BAIN -> cl(0xFFF5F5F5); DecoCat.JARDIN -> cl(0xFF4C9A3A); DecoCat.EXT -> cl(0xFF9E9E9E)
-            DecoCat.VEH -> cl(0xFF607D8B); DecoCat.LUM -> cl(0xFF455A64); DecoCat.TOIT -> cl(0xFF546E7A); DecoCat.MINE -> cl(0xFF9575CD)
+            DecoCat.VEH -> cl(0xFF607D8B); DecoCat.LUM -> cl(0xFF455A64); DecoCat.TOIT -> cl(0xFF546E7A); DecoCat.MINE -> cl(0xFF9575CD); DecoCat.FORME -> cl(0xFFB0BEC5)
         }
     }
 
@@ -1311,7 +1360,7 @@ object Render {
                 }
             }
             // ---- fenêtre de toit : dessinée à part, sur la pente du toit ; objet personnel : forme choisie
-            DecoType.ROOF_WIN -> {}
+            DecoType.ROOF_WIN, DecoType.CUBE, DecoType.CYL3D, DecoType.SPHERE, DecoType.CONE, DecoType.PYRAMID, DecoType.PRISM, DecoType.DOME, DecoType.VAULT -> {}
             DecoType.CUSTOM -> box(0f, 0f, 1f, 1f, 0f, 1f)
         }
         return l
@@ -1390,7 +1439,94 @@ object Render {
         fc(0x40FFFFFF, pt(-iw * 0.7f, -id * 0.8f, 0.058f), pt(-iw * 0.3f, -id * 0.8f, 0.058f), pt(iw * 0.3f, id * 0.4f, 0.058f), pt(-iw * 0.1f, id * 0.4f, 0.058f))
     }
 
+    /**
+     * Formes 3D : cube, cylindre, sphère, cône, pyramide, prisme et deux coques (dôme, voûte).
+     * Le dessous est ouvert (jamais vu d'en haut). Dôme et voûte ont une paroi mince, dont on voit l'épaisseur au bord.
+     */
+    private fun formeFaces(f: MutableList<Face>, dc: Deco) {
+        val rad = Math.toRadians(dc.rot.toDouble())
+        val cr = cos(rad).toFloat(); val sr = sin(rad).toFloat()
+        val col = if (dc.tint != -1) dc.tint else decoMain(dc.type)
+        val hu = dc.w / 2; val hv = dc.d / 2; val hh = dc.h; val z0 = dc.z
+        fun pt(u: Float, v: Float, z: Float) = W(dc.x + u * cr - v * sr, dc.y + u * sr + v * cr, z0 + z)
+        fun quad(c0: Int, a: FloatArray, b: FloatArray, c: FloatArray, d: FloatArray) { f += Face(listOf(a, b, c, d), color = c0) }
+        fun tri(c0: Int, a: FloatArray, b: FloatArray, c: FloatArray) { f += Face(listOf(a, b, c), color = c0) }
+        fun ring(n: Int, rx: Float, ry: Float, z: Float, k: Int) = pt(rx * cos(2 * PI * k / n).toFloat(), ry * sin(2 * PI * k / n).toFloat(), z)
+        when (dc.type) {
+            DecoType.CUBE -> {
+                val c4 = listOf(-1f to -1f, 1f to -1f, 1f to 1f, -1f to 1f)
+                for (i in 0 until 4) { val j = (i + 1) % 4
+                    quad(col, pt(c4[i].first * hu, c4[i].second * hv, 0f), pt(c4[j].first * hu, c4[j].second * hv, 0f), pt(c4[j].first * hu, c4[j].second * hv, hh), pt(c4[i].first * hu, c4[i].second * hv, hh)) }
+                quad(col, pt(-hu, -hv, hh), pt(hu, -hv, hh), pt(hu, hv, hh), pt(-hu, hv, hh))
+            }
+            DecoType.CYL3D -> {
+                val n = 18
+                for (k in 0 until n) { val j = (k + 1) % n
+                    quad(col, ring(n, hu, hv, 0f, k), ring(n, hu, hv, 0f, j), ring(n, hu, hv, hh, j), ring(n, hu, hv, hh, k)) }
+                f += Face((0 until n).map { ring(n, hu, hv, hh, it) }, color = col)
+            }
+            DecoType.CONE, DecoType.PYRAMID -> {
+                val n = if (dc.type == DecoType.CONE) 18 else 4
+                val apex = pt(0f, 0f, hh)
+                for (k in 0 until n) {
+                    val j = (k + 1) % n
+                    if (dc.type == DecoType.CONE) tri(col, ring(n, hu, hv, 0f, k), ring(n, hu, hv, 0f, j), apex)
+                    else {
+                        val a = floatArrayOf(-1f, 1f, 1f, -1f); val b = floatArrayOf(-1f, -1f, 1f, 1f)
+                        tri(col, pt(a[k] * hu, b[k] * hv, 0f), pt(a[j] * hu, b[j] * hv, 0f), apex)
+                    }
+                }
+            }
+            DecoType.PRISM -> {
+                // toit à deux pentes : le faîtage suit la profondeur
+                quad(col, pt(-hu, -hv, 0f), pt(-hu, hv, 0f), pt(0f, hv, hh), pt(0f, -hv, hh))
+                quad(col, pt(hu, hv, 0f), pt(hu, -hv, 0f), pt(0f, -hv, hh), pt(0f, hv, hh))
+                tri(col, pt(-hu, -hv, 0f), pt(hu, -hv, 0f), pt(0f, -hv, hh))
+                tri(col, pt(hu, hv, 0f), pt(-hu, hv, 0f), pt(0f, hv, hh))
+            }
+            DecoType.SPHERE, DecoType.DOME -> {
+                val sphere = dc.type == DecoType.SPHERE
+                val n = 16; val rows = if (sphere) 10 else 7
+                fun lat(rx: Float, ry: Float, rz: Float, row: Int, k: Int): FloatArray {
+                    val phi = if (sphere) (-PI / 2 + PI * row / rows) else (PI / 2 * row / rows)
+                    val cp = cos(phi).toFloat(); val sp = sin(phi).toFloat()
+                    return pt(rx * cp * cos(2 * PI * k / n).toFloat(), ry * cp * sin(2 * PI * k / n).toFloat(), if (sphere) rz * (1f + sp) / 2 else rz * sp)
+                }
+                fun shell(rx: Float, ry: Float, rz: Float, c0: Int) {
+                    for (row in 0 until rows) for (k in 0 until n) {
+                        val j = (k + 1) % n
+                        val a = lat(rx, ry, rz, row, k); val b = lat(rx, ry, rz, row, j); val c = lat(rx, ry, rz, row + 1, j); val d = lat(rx, ry, rz, row + 1, k)
+                        if (row + 1 == rows) tri(c0, a, b, d) else if (row == 0 && sphere) tri(c0, a, b, c) else quad(c0, a, b, c, d)
+                    }
+                }
+                shell(hu, hv, hh, col)
+                if (!sphere) {
+                    val th = (min(min(hu, hv), hh) * 0.06f).coerceIn(0.03f, 0.15f)
+                    shell(hu - th, hv - th, hh - th, 0xFFECEFF1.toInt())
+                    for (k in 0 until n) { val j = (k + 1) % n
+                        quad(col, lat(hu, hv, hh, 0, k), lat(hu, hv, hh, 0, j), lat(hu - th, hv - th, hh - th, 0, j), lat(hu - th, hv - th, hh - th, 0, k)) }
+                }
+            }
+            DecoType.VAULT -> {
+                // voûte en berceau : demi-ellipse dans la largeur, étirée sur la profondeur
+                val m = 10; val th = (min(hu, hh) * 0.06f).coerceIn(0.03f, 0.15f)
+                fun prof(k: Int, rx: Float, rz: Float, v: Float): FloatArray {
+                    val a = PI * k / m
+                    return pt(-rx * cos(a).toFloat(), v, rz * sin(a).toFloat())
+                }
+                for (k in 0 until m) {
+                    quad(col, prof(k, hu, hh, -hv), prof(k + 1, hu, hh, -hv), prof(k + 1, hu, hh, hv), prof(k, hu, hh, hv))
+                    quad(0xFFECEFF1.toInt(), prof(k, hu - th, hh - th, -hv), prof(k + 1, hu - th, hh - th, -hv), prof(k + 1, hu - th, hh - th, hv), prof(k, hu - th, hh - th, hv))
+                    for (v in listOf(-hv, hv)) quad(col, prof(k, hu, hh, v), prof(k + 1, hu, hh, v), prof(k + 1, hu - th, hh - th, v), prof(k, hu - th, hh - th, v))
+                }
+                for (v in listOf(-hv, hv)) { quad(col, pt(-hu, v, 0f), pt(-hu + th, v, 0f), prof(0, hu - th, hh - th, v), prof(0, hu, hh, v)); quad(col, pt(hu - th, v, 0f), pt(hu, v, 0f), prof(m, hu, hh, v), prof(m, hu - th, hh - th, v)) }
+            }
+            else -> {}
+        }
+    }
+
     private fun addDeco(f: MutableList<Face>, dc: Deco) {
+        if (dc.type.cat == DecoCat.FORME) { formeFaces(f, dc); return }
         val rad = Math.toRadians(dc.rot.toDouble())
         val cr = cos(rad).toFloat(); val sr = sin(rad).toFloat()
         val main = if (dc.tint != -1) dc.tint else decoMain(dc.type)
@@ -1462,10 +1598,13 @@ object Render {
     }
 
     private fun extrude(f: MutableList<Face>, pts: List<Pair<Float, Float>>, z0: Float, z1: Float, mat: Mat, tint: Int, bias: Float) {
-        for (t in triangulate(pts)) {
+        val tris = triangulate(pts)
+        for (t in tris) {
             val a = pts[t[0]]; val b = pts[t[1]]; val c = pts[t[2]]
+            // le dessus est découpé en triangles : on n'en trace pas le contour (la diagonale se verrait comme un trait) ;
+            // le bord du dessus est déjà tracé par les faces de côté
             f += Face(listOf(W(a.first, a.second, z1), W(b.first, b.second, z1), W(c.first, c.second, z1)), bias = bias, mat = mat,
-                uv = floatArrayOf(a.first, a.second, b.first, b.second, c.first, c.second), tint = tint)
+                uv = floatArrayOf(a.first, a.second, b.first, b.second, c.first, c.second), tint = tint, noEdge = tris.size > 1)
         }
         var acc = 0f
         for (i in pts.indices) {
@@ -1477,8 +1616,124 @@ object Render {
         }
     }
 
-    private fun addSlab(f: MutableList<Face>, sl: Slab) =
-        extrude(f, sl.pts, sl.z, sl.z + sl.t, sl.mat, sl.tint, if (sl.z <= 0.3f) (if (sl.t < 0.1f) 790f else 800f) else 0f)
+    private fun addSlab(f: MutableList<Face>, p: Project, sl: Slab) {
+        extrude(f, sl.pts, sl.z, sl.z + sl.t, sl.mat, sl.tint, if (sl.z <= 0.3f && sl.sub != SlabSub.PLAFOND) (if (sl.t < 0.1f) 790f else 800f) else 0f)
+        if (sl.rail > 0f) for ((a, b) in p.railEdges(sl)) {
+            railFaces(f, a.first, a.second, b.first, b.second, sl.z + sl.t, sl.rail, 0.05f, if (sl.railStyle == RailStyle.PLEIN) sl.mat else Mat.ACIER, if (sl.railStyle == RailStyle.PLEIN) sl.tint else -1, sl.railStyle)
+        }
+    }
+
+    /** Boîte posée sur le plan, orientée selon (ux, uy) : hu = demi-longueur, hv = demi-largeur. Faces unies (pour les pièces fines). */
+    private fun obox(f: MutableList<Face>, cx: Float, cy: Float, ux: Float, uy: Float, hu: Float, hv: Float, z0: Float, z1: Float, col: Int) {
+        val vx = -uy; val vy = ux
+        val su = floatArrayOf(-1f, 1f, 1f, -1f); val sv = floatArrayOf(-1f, -1f, 1f, 1f)
+        val xs = FloatArray(4) { cx + ux * hu * su[it] + vx * hv * sv[it] }
+        val ys = FloatArray(4) { cy + uy * hu * su[it] + vy * hv * sv[it] }
+        for (i in 0 until 4) {
+            val j = (i + 1) % 4
+            f += Face(listOf(W(xs[i], ys[i], z0), W(xs[j], ys[j], z0), W(xs[j], ys[j], z1), W(xs[i], ys[i], z1)), color = col)
+        }
+        f += Face((0 until 4).map { W(xs[it], ys[it], z1) }, color = col)
+    }
+
+    private fun railColor(mat: Mat, tint: Int): Int = if (tint != -1) tint else when (mat) {
+        Mat.ACIER -> 0xFF39424B.toInt(); Mat.ALU -> 0xFF9AA4AB.toInt(); Mat.BOIS -> 0xFF8D5A2B.toInt(); else -> mat.base
+    }
+
+    /**
+     * Garde-corps entre deux points : poteaux tous les 1,2 m au plus, main courante, et garnissage (barreaux tous les 11 cm,
+     * verre entre les poteaux, câbles tendus, ou muret plein). z = pied, h = hauteur, w = grosseur des poteaux (ou épaisseur du muret).
+     */
+    private fun railFaces(f: MutableList<Face>, ax: Float, ay: Float, bx: Float, by: Float, z: Float, h: Float, w: Float, mat: Mat, tint: Int, style: RailStyle) {
+        val l = hypot(bx - ax, by - ay); if (l < 0.02f) return
+        val ux = (bx - ax) / l; val uy = (by - ay) / l
+        val col = railColor(mat, tint)
+        val mx = (ax + bx) / 2; val my = (ay + by) / 2
+        if (style == RailStyle.PLEIN) {
+            val hw = max(w, 0.10f) / 2
+            val nx = -uy * hw; val ny = ux * hw
+            val pts = listOf((ax + nx) to (ay + ny), (bx + nx) to (by + ny), (bx - nx) to (by - ny), (ax - nx) to (ay - ny))
+            extrude(f, pts, z, z + h - 0.05f, mat, tint, 0f)
+            obox(f, mx, my, ux, uy, l / 2 + 0.01f, hw + 0.02f, z + h - 0.05f, z + h, 0xFF9E9E9A.toInt())
+            return
+        }
+        val sp = max(w, 0.04f) / 2
+        val n = ceil(l / 1.2f).toInt().coerceAtLeast(1)
+        val pos = FloatArray(n + 1) { l * it / n }
+        for (t in pos) obox(f, ax + ux * t, ay + uy * t, ux, uy, sp, sp, z, z + h, col)
+        obox(f, mx, my, ux, uy, l / 2 + sp, sp * 1.1f, z + h - 0.045f, z + h, col)
+        obox(f, mx, my, ux, uy, l / 2, sp * 0.6f, z + 0.04f, z + 0.08f, col)
+        val zb = z + 0.08f; val zt = z + h - 0.045f
+        when (style) {
+            RailStyle.BARREAUX -> {
+                val cnt = ceil(l / 0.11f).toInt().coerceAtLeast(2)
+                for (i in 0 until cnt) {
+                    val t = l * (i + 0.5f) / cnt
+                    obox(f, ax + ux * t, ay + uy * t, ux, uy, 0.0125f, 0.0125f, zb, zt, col)
+                }
+            }
+            RailStyle.VERRE -> {
+                val glass = 0x66BFE3F0
+                for (k in 0 until n) {
+                    val t0 = pos[k] + sp; val t1 = pos[k + 1] - sp
+                    if (t1 - t0 < 0.05f) continue
+                    f += Face(listOf(W(ax + ux * t0, ay + uy * t0, zb), W(ax + ux * t1, ay + uy * t1, zb), W(ax + ux * t1, ay + uy * t1, zt), W(ax + ux * t0, ay + uy * t0, zt)), color = glass, solid = true, noEdge = true)
+                }
+            }
+            RailStyle.CABLES -> {
+                for (k in 1..4) {
+                    val zc = zb + (zt - zb) * k / 5f
+                    obox(f, mx, my, ux, uy, l / 2, 0.006f, zc - 0.006f, zc + 0.006f, col)
+                }
+            }
+            RailStyle.PLEIN -> {}
+        }
+    }
+
+    private fun ptInPoly(pts: List<Pair<Float, Float>>, x: Float, y: Float): Boolean {
+        var ins = false; var j = pts.size - 1
+        for (i in pts.indices) {
+            val a = pts[i]; val b = pts[j]
+            if ((a.second > y) != (b.second > y) && x < (b.first - a.first) * (y - a.second) / (b.second - a.second) + a.first) ins = !ins
+            j = i
+        }
+        return ins
+    }
+
+    private fun addBarre3d(f: MutableList<Face>, p: Project, b: Barre) {
+        val l = b.len; if (l < 0.01f) return
+        val ux = (b.bx - b.ax) / l; val uy = (b.by - b.ay) / l
+        if (b.kind == BarKind.POUTRE) {
+            val hw = b.w / 2; val nx = -uy * hw; val ny = ux * hw
+            // sous un plafond, la poutre est cachée tant que le plafond est affiché (on la découpe par tronçons de 25 cm)
+            val full = b.z + b.h
+            val n = ceil(l / 0.25f).toInt().coerceAtLeast(1)
+            fun capAt(t: Float): Float {
+                var top = full
+                if (!ceilings) return top
+                val x = b.ax + (b.bx - b.ax) * t; val y = b.ay + (b.by - b.ay) * t
+                for (sl in p.slabs) {
+                    if (sl.sub != SlabSub.PLAFOND || sl.lv != b.lv || sl.pts.size < 3 || !ptInPoly(sl.pts, x, y)) continue
+                    if (sl.z > b.z + 0.02f && sl.z < top) top = sl.z
+                }
+                return top
+            }
+            var t0 = 0f; var cur = capAt(0.5f / n)
+            for (i in 1..n) {
+                val nxt = if (i < n) capAt((i + 0.5f) / n) else Float.NaN
+                if (i == n || abs(nxt - cur) > 1e-4f) {
+                    val t1 = i.toFloat() / n
+                    val xa = b.ax + (b.bx - b.ax) * t0; val ya = b.ay + (b.by - b.ay) * t0
+                    val xb = b.ax + (b.bx - b.ax) * t1; val yb = b.ay + (b.by - b.ay) * t1
+                    val pts = listOf((xa + nx) to (ya + ny), (xb + nx) to (yb + ny), (xb - nx) to (yb - ny), (xa - nx) to (ya - ny))
+                    if (cur >= full - 1e-4f) extrude(f, pts, b.z, cur, b.mat, b.tint, 0f)   // le tronçon sous le plafond n'est pas dessiné (invisible d'en haut)
+                    t0 = t1; cur = nxt
+                }
+            }
+        } else {
+            railFaces(f, b.ax, b.ay, b.bx, b.by, b.z, b.h, b.w, b.mat, b.tint, b.style)
+        }
+    }
 
     // ------------------------------------------------------------------ murs 3D : une face par morceau, ouvertures découpées
     private class OpSpan(val o: Opening, val a: Float, val e: Float, val sill: Float, val top: Float)
@@ -2106,7 +2361,8 @@ object Render {
             }
             shiftZ(f, i0, col.lv * fh)
         }
-        for (sl in p.slabs) if (sl.pts.size >= 3 && sl.lv <= show) { val i0 = f.size; addSlab(f, sl); shiftZ(f, i0, sl.lv * fh) }
+        for (sl in p.slabs) if (sl.pts.size >= 3 && sl.lv <= show && (ceilings || sl.sub != SlabSub.PLAFOND)) { val i0 = f.size; addSlab(f, p, sl); shiftZ(f, i0, sl.lv * fh) }
+        for (b in p.barres) if (b.lv <= show) { val i0 = f.size; addBarre3d(f, p, b); shiftZ(f, i0, b.lv * fh) }
         for (st in p.stairs) if (st.lv <= show) { val i0 = f.size; addStair3d(f, st); shiftZ(f, i0, st.lv * fh) }
         for (dc in p.decos) if (dc.lv <= show && dc.type != DecoType.ROOF_WIN) { val i0 = f.size; addDeco(f, dc); shiftZ(f, i0, dc.lv * fh) }
         val tl = topLevel(p)

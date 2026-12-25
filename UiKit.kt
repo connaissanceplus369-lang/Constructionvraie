@@ -15,8 +15,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,31 +70,83 @@ fun RoundIcon(ico: Ico, size: Dp = 42.dp, onClick: () -> Unit) {
     ) { IconGlyph(ico, size * 0.57f, Color.White) }
 }
 
-/** Outil de dessin : icône et nom court. */
-class ToolDef(val tool: Tool, val ico: Ico, val cap: String)
+/** Outil de dessin : icône et nom court. sub : genre de dalle que l'outil Dalle prend en le choisissant (balcon, terrasse, plafond). */
+class ToolDef(val tool: Tool, val ico: Ico, val cap: String, val sub: SlabSub? = null) {
+    /** Vrai si cet outil est celui qui est actif (pour la dalle : le bon genre). */
+    fun isActive(cur: Tool, curSub: SlabSub): Boolean = tool == cur && (sub == null || cur != Tool.SLAB || sub == curSub)
+}
 
-val TOOL_GROUPS: List<List<ToolDef>> = listOf(
-    listOf(ToolDef(Tool.SELECT, Ico.SELECT, "Choisir"), ToolDef(Tool.MOVE, Ico.MOVE, "Déplacer"),
-        ToolDef(Tool.PAN, Ico.PAN, "Vue"), ToolDef(Tool.ERASE, Ico.ERASE, "Gomme")),
-    listOf(ToolDef(Tool.DUPLICATE, Ico.COPY, "Dupliquer"), ToolDef(Tool.TRANSFORM, Ico.TRANSFORM, "Transformer"), ToolDef(Tool.MEASURE, Ico.RULER, "Mètre"), ToolDef(Tool.TEXT, Ico.TEXT, "Texte"), ToolDef(Tool.PEG, Ico.PEG, "Piquet"),
-        ToolDef(Tool.DRAW, Ico.DRAW, "Dessin"), ToolDef(Tool.TRIM, Ico.TRIM, "Ajuster")),
-    listOf(ToolDef(Tool.WALL, Ico.WALL, "Mur"), ToolDef(Tool.COLUMN, Ico.COLUMN, "Poteau"), ToolDef(Tool.SLAB, Ico.SLAB, "Dalle")),
-    listOf(ToolDef(Tool.DOOR, Ico.DOOR, "Porte"), ToolDef(Tool.WINDOW, Ico.WINDOW, "Fenêtre")),
-    listOf(ToolDef(Tool.STAIR, Ico.STAIR, "Escalier"), ToolDef(Tool.ENTRY, Ico.ENTRY, "Marches")),
-    listOf(ToolDef(Tool.SURFACE, Ico.SURFACE, "Gazon"), ToolDef(Tool.DECO, Ico.DECO, "Déco"))
+/** Une catégorie d'outils : un bouton de la barre qui déroule la liste de ses outils. */
+class ToolCat(val label: String, val ico: Ico, val tools: List<ToolDef>)
+
+/** Les outils de tous les jours restent toujours sous le doigt. */
+val TOOL_BASIC: List<ToolDef> = listOf(
+    ToolDef(Tool.SELECT, Ico.SELECT, "Choisir"), ToolDef(Tool.MOVE, Ico.MOVE, "Déplacer"),
+    ToolDef(Tool.PAN, Ico.PAN, "Vue"), ToolDef(Tool.ERASE, Ico.ERASE, "Gomme")
 )
 
-/** Barre d'outils : une seule rangée d'icônes, qui défile sur le côté. */
+/** Les autres outils sont rangés par catégories : on touche une catégorie, la liste se déroule. */
+val TOOL_CATS: List<ToolCat> = listOf(
+    ToolCat("Construire", Ico.WALL, listOf(
+        ToolDef(Tool.WALL, Ico.WALL, "Mur"), ToolDef(Tool.COLUMN, Ico.COLUMN, "Poteau"), ToolDef(Tool.BEAM, Ico.BEAM, "Poutre"),
+        ToolDef(Tool.SLAB, Ico.SLAB, "Dalle", SlabSub.DALLE), ToolDef(Tool.SLAB, Ico.BALCONY, "Balcon", SlabSub.BALCON),
+        ToolDef(Tool.SLAB, Ico.TERRACE, "Terrasse", SlabSub.TERRASSE), ToolDef(Tool.SLAB, Ico.CEILING, "Plafond", SlabSub.PLAFOND),
+        ToolDef(Tool.RAIL, Ico.RAIL, "Garde-corps")
+    )),
+    ToolCat("Ouvertures", Ico.DOOR, listOf(ToolDef(Tool.DOOR, Ico.DOOR, "Porte"), ToolDef(Tool.WINDOW, Ico.WINDOW, "Fenêtre"))),
+    ToolCat("Circulation", Ico.STAIR, listOf(ToolDef(Tool.STAIR, Ico.STAIR, "Escalier"), ToolDef(Tool.ENTRY, Ico.ENTRY, "Marches"))),
+    ToolCat("Aménager", Ico.DECO, listOf(ToolDef(Tool.SURFACE, Ico.SURFACE, "Gazon"), ToolDef(Tool.DECO, Ico.DECO, "Objets"))),
+    ToolCat("Annoter", Ico.DRAW, listOf(
+        ToolDef(Tool.DRAW, Ico.DRAW, "Dessin"), ToolDef(Tool.TEXT, Ico.TEXT, "Texte"), ToolDef(Tool.PEG, Ico.PEG, "Piquet"), ToolDef(Tool.MEASURE, Ico.RULER, "Mètre")
+    )),
+    ToolCat("Modifier", Ico.TRANSFORM, listOf(
+        ToolDef(Tool.DUPLICATE, Ico.COPY, "Dupliquer"), ToolDef(Tool.TRANSFORM, Ico.TRANSFORM, "Transformer"), ToolDef(Tool.TRIM, Ico.TRIM, "Ajuster")
+    ))
+)
+
+/** Bouton de catégorie : comme un bouton d'outil, avec une petite flèche qui montre qu'il déroule une liste. */
 @Composable
-fun ToolRail(tool: Tool, onPick: (Tool) -> Unit) {
+fun CatBtn(cat: ToolCat, active: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val back = if (active) Color(0xFF0D2A6B) else Color(0xFFEEF1F6)
+    val fore = if (active) Color.White else Color(0xFF263238)
+    Column(
+        modifier.clip(RoundedCornerShape(12.dp)).background(back).clickable { onClick() }.padding(horizontal = 3.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        IconGlyph(cat.ico, 23.dp, fore)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(cat.label, fontSize = 10.sp, color = fore, maxLines = 1, fontWeight = FontWeight.Medium)
+            IconGlyph(Ico.CHEV, 9.dp, fore)
+        }
+    }
+}
+
+/** Barre d'outils : les outils de base, puis les catégories (Construire, Ouvertures…) qui déroulent leurs outils. */
+@Composable
+fun ToolRail(tool: Tool, slabSub: SlabSub, onPick: (ToolDef) -> Unit) {
+    var open by remember { mutableIntStateOf(-1) }
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        TOOL_GROUPS.forEachIndexed { gi, g ->
-            if (gi > 0) Box(Modifier.padding(horizontal = 5.dp).width(1.dp).height(38.dp).background(Color(0xFFCFD8DC)))
-            g.forEach { d ->
-                ToolBtn(d.ico, d.cap, tool == d.tool, Modifier.width(if (d.cap.length > 9) 72.dp else 60.dp).padding(horizontal = 2.dp)) { onPick(d.tool) }
+        TOOL_BASIC.forEach { d ->
+            ToolBtn(d.ico, d.cap, tool == d.tool, Modifier.width(60.dp).padding(horizontal = 2.dp)) { open = -1; onPick(d) }
+        }
+        Box(Modifier.padding(horizontal = 5.dp).width(1.dp).height(38.dp).background(Color(0xFFCFD8DC)))
+        TOOL_CATS.forEachIndexed { i, cat ->
+            Box {
+                CatBtn(cat, cat.tools.any { it.isActive(tool, slabSub) }, Modifier.width(82.dp).padding(horizontal = 2.dp)) { open = if (open == i) -1 else i }
+                DropdownMenu(expanded = open == i, onDismissRequest = { if (open == i) open = -1 }) {
+                    Column(Modifier.padding(6.dp)) {
+                        cat.tools.chunked(3).forEach { row ->
+                            Row {
+                                row.forEach { d ->
+                                    ToolBtn(d.ico, d.cap, d.isActive(tool, slabSub), Modifier.width(78.dp).padding(2.dp)) { open = -1; onPick(d) }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

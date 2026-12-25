@@ -16,7 +16,7 @@ enum class Tool(val label: String) {
     SELECT("Sélection"), MOVE("Déplacer"), PAN("Vue"), WALL("Mur"), SLAB("Dalle"), SURFACE("Gazon/Tapis"),
     COLUMN("Poteau"), DOOR("Porte"), WINDOW("Fenêtre"), STAIR("Escalier"), ENTRY("Marches"), DECO("Déco"), ERASE("Gomme"),
     DUPLICATE("Dupliquer"), MEASURE("Mètre"), TEXT("Texte"), PEG("Piquet"), TRANSFORM("Transformer"),
-    DRAW("Dessin"), TRIM("Ajuster")
+    DRAW("Dessin"), TRIM("Ajuster"), BEAM("Poutre"), RAIL("Garde-corps")
 }
 
 /** Façons d'aligner plusieurs éléments les uns sur les autres. */
@@ -79,7 +79,7 @@ val SURF_PRESETS = listOf(
 
 enum class DecoCat(val label: String) {
     SALON("Salon"), CHAMBRE("Chambre"), CUISINE("Cuisine"), BAIN("Salle d'eau"), JARDIN("Jardin"), EXT("Extérieur"),
-    VEH("Véhicules"), LUM("Luminaires"), TOIT("Toit"), MINE("Mes objets")
+    VEH("Véhicules"), LUM("Luminaires"), TOIT("Toit"), FORME("Formes 3D"), MINE("Mes objets")
 }
 
 /** Objets de décoration : nom, icône (plan 2D), catégorie, dimensions par défaut (m), rond ou non. */
@@ -132,6 +132,14 @@ enum class DecoType(val label: String, val icon: String, val cat: DecoCat, val w
     CEILING("Plafonnier", "⚪", DecoCat.LUM, 0.5f, 0.5f, 0.1f, true, 2.4f),
     WALLLIGHT("Applique murale", "💡", DecoCat.LUM, 0.2f, 0.12f, 0.25f, false, 1.8f),
     ROOF_WIN("Fenêtre de toit", "▦", DecoCat.TOIT, 0.78f, 1.18f, 0.10f),
+    CUBE("Cube", "■", DecoCat.FORME, 1.0f, 1.0f, 1.0f),
+    CYL3D("Cylindre", "●", DecoCat.FORME, 1.0f, 1.0f, 1.0f, true),
+    SPHERE("Sphère", "●", DecoCat.FORME, 1.0f, 1.0f, 1.0f, true),
+    CONE("Cône", "▲", DecoCat.FORME, 1.0f, 1.0f, 1.0f, true),
+    PYRAMID("Pyramide", "▲", DecoCat.FORME, 1.0f, 1.0f, 1.0f),
+    PRISM("Prisme (toit à deux pentes)", "◭", DecoCat.FORME, 1.0f, 1.0f, 0.6f),
+    DOME("Dôme (coque)", "◠", DecoCat.FORME, 3.0f, 3.0f, 1.5f, true),
+    VAULT("Voûte (coque)", "◠", DecoCat.FORME, 3.0f, 4.0f, 1.5f),
     CUSTOM("Objet personnel", "◼", DecoCat.MINE, 1.0f, 1.0f, 1.0f)
 }
 
@@ -348,7 +356,55 @@ data class Opening(
 data class Poteau(val id: Long, val x: Float, val y: Float, val size: Float = 0.3f, val depth: Float = 0.3f, val round: Boolean = false, val h: Float = 2.5f, val mat: Mat = Mat.BETON, val tint: Int = -1, val lv: Int = 0)
 
 /** Dalle : polygone (points en m), niveau bas z, épaisseur t. */
-data class Slab(val id: Long, val pts: List<Pair<Float, Float>>, val z: Float = 0f, val t: Float = 0.15f, val mat: Mat = Mat.BETON, val tint: Int = -1, val name: String = "Dalle", val lv: Int = 0)
+/** Genre de dalle : dalle simple, balcon (avec garde-corps), terrasse, ou plafond (qui ne se voit que par dessous). */
+enum class SlabSub(val label: String) { DALLE("Dalle"), BALCON("Balcon"), TERRASSE("Terrasse"), PLAFOND("Plafond") }
+
+/** Garnissage d'un garde-corps. */
+enum class RailStyle(val label: String) { BARREAUX("Barreaux"), VERRE("Verre"), CABLES("Câbles"), PLEIN("Muret plein") }
+
+/**
+ * Dalle : polygone (points en m), niveau bas z, épaisseur t.
+ * sub : genre de dalle (balcon, terrasse, plafond) ; rail : hauteur du garde-corps posé tout autour (0 = aucun).
+ */
+data class Slab(
+    val id: Long, val pts: List<Pair<Float, Float>>, val z: Float = 0f, val t: Float = 0.15f, val mat: Mat = Mat.BETON, val tint: Int = -1,
+    val name: String = "Dalle", val lv: Int = 0, val sub: SlabSub = SlabSub.DALLE, val rail: Float = 0f, val railStyle: RailStyle = RailStyle.BARREAUX
+)
+
+/**
+ * Réglages d'une dalle quand on change son genre. level : étage de la dalle ; wallTop : hauteur des murs de cet étage (null = 2,50 m).
+ * Balcon et terrasse à l'étage : le dessus affleure le plancher (3 cm sous le seuil de la porte). Plafond : il se pose en haut des murs.
+ */
+fun slabWithSub(sl: Slab, sub: SlabSub, level: Int, wallTop: Float?): Slab {
+    val t = when (sub) { SlabSub.DALLE -> 0.15f; SlabSub.BALCON -> 0.15f; SlabSub.TERRASSE -> 0.10f; SlabSub.PLAFOND -> 0.04f }
+    val z = when (sub) {
+        SlabSub.DALLE -> 0f
+        SlabSub.BALCON, SlabSub.TERRASSE -> if (level != 0) -(t - 0.02f) else 0f
+        SlabSub.PLAFOND -> (wallTop ?: 2.5f) - t
+    }
+    val mat = when (sub) { SlabSub.PLAFOND -> Mat.ENDUIT; SlabSub.TERRASSE -> Mat.PIERRE; else -> Mat.BETON }
+    return sl.copy(sub = sub, t = t, z = z, mat = mat, tint = -1, rail = if (sub == SlabSub.BALCON) 1.0f else 0f)
+}
+
+enum class BarKind(val label: String) { POUTRE("Poutre"), GARDE_CORPS("Garde-corps") }
+
+/**
+ * Poutre ou garde-corps : un élément droit entre deux points du plan.
+ * Poutre : w = largeur, h = hauteur de la section, z = hauteur du dessous au-dessus du plancher de l'étage.
+ * Garde-corps : w = grosseur des poteaux (ou épaisseur du muret), h = hauteur, z = hauteur du pied, style = garnissage.
+ */
+data class Barre(
+    val id: Long, val kind: BarKind, val ax: Float, val ay: Float, val bx: Float, val by: Float,
+    val w: Float, val h: Float, val z: Float, val mat: Mat, val tint: Int = -1, val style: RailStyle = RailStyle.BARREAUX, val lv: Int = 0
+) { val len: Float get() = hypot(bx - ax, by - ay) }
+
+/** Dessous de poutre proposé par défaut (m) : tant qu'il n'est pas changé, il se cale sous le haut des murs de l'étage. */
+const val BEAM_Z_AUTO = 2.2f
+
+fun barreDefaults(kind: BarKind): Barre = when (kind) {
+    BarKind.POUTRE -> Barre(0, kind, 0f, 0f, 0f, 0f, w = 0.20f, h = 0.30f, z = BEAM_Z_AUTO, mat = Mat.BETON)
+    BarKind.GARDE_CORPS -> Barre(0, kind, 0f, 0f, 0f, 0f, w = 0.05f, h = 1.0f, z = 0f, mat = Mat.ACIER, style = RailStyle.BARREAUX)
+}
 
 data class Roof(
     val enabled: Boolean = false, val type: RoofType = RoofType.GABLE, val ridgeX: Boolean = true,
@@ -366,6 +422,7 @@ sealed class Sel {
     data class P(val id: Long) : Sel()
     data class X(val id: Long) : Sel()
     data class G(val id: Long) : Sel()
+    data class B(val id: Long) : Sel()
 }
 
 val FACADES = listOf("Sud" to 0f, "Ouest" to (PI / 2).toFloat(), "Nord" to PI.toFloat(), "Est" to (3 * PI / 2).toFloat())
@@ -422,7 +479,7 @@ class MLine(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val labe
 /** Zone centrale d'un nœud où se rejoignent plusieurs murs (3 ou plus) : à remplir pour que la jonction soit pleine. */
 class NodeCap(val lv: Int, val pts: List<Pair<Float, Float>>, val top: Float, val wall: Wall)
 
-private class Snap(val walls: List<Wall>, val openings: List<Opening>, val columns: List<Poteau>, val slabs: List<Slab>, val decos: List<Deco>, val stairs: List<Stair>, val texts: List<Texte> = emptyList(), val pegs: List<Piquet> = emptyList(), val axes: List<Axe> = emptyList(), val drawings: List<Dessin> = emptyList())
+private class Snap(val walls: List<Wall>, val openings: List<Opening>, val columns: List<Poteau>, val slabs: List<Slab>, val decos: List<Deco>, val stairs: List<Stair>, val texts: List<Texte> = emptyList(), val pegs: List<Piquet> = emptyList(), val axes: List<Axe> = emptyList(), val drawings: List<Dessin> = emptyList(), val barres: List<Barre> = emptyList())
 
 class Project {
     val walls = mutableStateListOf<Wall>()
@@ -434,6 +491,10 @@ class Project {
     val texts = mutableStateListOf<Texte>()
     /** Dessins 2D : polylignes, arcs et hachures (visibles sur le plan et dans ses exports, pas en 3D). */
     val drawings = mutableStateListOf<Dessin>()
+    /** Poutres et garde-corps. */
+    val barres = mutableStateListOf<Barre>()
+    var tplBeam by mutableStateOf(barreDefaults(BarKind.POUTRE))
+    var tplRail by mutableStateOf(barreDefaults(BarKind.GARDE_CORPS))
     /** Outil Dessin : 0 = polyligne, 1 = arc, 2 = hachure, 3 = étiquette. */
     var drawMode by mutableStateOf(0)
     /** Réglages des prochains dessins (couleur, épaisseur, tirets, hachures…). */
@@ -531,7 +592,8 @@ class Project {
         multi = walls.filter { it.lv == level }.map { Sel.W(it.id) } + columns.filter { it.lv == level }.map { Sel.C(it.id) } +
             slabs.filter { it.lv == level }.map { Sel.S(it.id) } + decos.filter { it.lv == level }.map { Sel.D(it.id) } +
             stairs.filter { it.lv == level }.map { Sel.T(it.id) } + texts.filter { it.lv == level }.map { Sel.L(it.id) } +
-            pegs.filter { it.lv == level }.map { Sel.P(it.id) } + drawings.filter { it.lv == level }.map { Sel.G(it.id) }
+            pegs.filter { it.lv == level }.map { Sel.P(it.id) } + drawings.filter { it.lv == level }.map { Sel.G(it.id) } +
+            barres.filter { it.lv == level }.map { Sel.B(it.id) }
     }
 
     /** Tous les éléments d'un même genre sur le niveau (murs, portes, fenêtres, poteaux, dalles, gazon, objets, escaliers, marches). */
@@ -551,6 +613,8 @@ class Project {
             Tool.ENTRY -> stairs.filter { it.lv == lv && it.kind.entry }.map { Sel.T(it.id) }
             Tool.TEXT -> texts.filter { it.lv == lv }.map { Sel.L(it.id) }
             Tool.DRAW -> drawings.filter { it.lv == lv }.map { Sel.G(it.id) }
+            Tool.BEAM -> barres.filter { it.lv == lv && it.kind == BarKind.POUTRE }.map { Sel.B(it.id) }
+            Tool.RAIL -> barres.filter { it.lv == lv && it.kind == BarKind.GARDE_CORPS }.map { Sel.B(it.id) }
             Tool.PEG -> if (pegMode == 1) axes.map { Sel.X(it.id) } else pegs.filter { it.lv == lv }.map { Sel.P(it.id) }
             else -> emptyList()
         }
@@ -563,7 +627,7 @@ class Project {
 
     fun countKind(tool: Tool?): Int =
         if (tool == null) walls.count { it.lv == level } + columns.count { it.lv == level } + slabs.count { it.lv == level } +
-            decos.count { it.lv == level } + stairs.count { it.lv == level } + texts.count { it.lv == level } + pegs.count { it.lv == level } + drawings.count { it.lv == level }
+            decos.count { it.lv == level } + stairs.count { it.lv == level } + texts.count { it.lv == level } + pegs.count { it.lv == level } + drawings.count { it.lv == level } + barres.count { it.lv == level }
         else kindList(tool).size
     var tplWall by mutableStateOf(Wall(0, 0f, 0f, 0f, 0f))
     var tplCol by mutableStateOf(Poteau(0, 0f, 0f))
@@ -576,7 +640,7 @@ class Project {
     private val future = ArrayDeque<Snap>()
     val canRedo: Boolean get() = future.isNotEmpty()
 
-    private fun current() = Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList(), decos.toList(), stairs.toList(), texts.toList(), pegs.toList(), axes.toList(), drawings.toList())
+    private fun current() = Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList(), decos.toList(), stairs.toList(), texts.toList(), pegs.toList(), axes.toList(), drawings.toList(), barres.toList())
 
     private fun snapshot() {
         history.addLast(current())
@@ -595,6 +659,7 @@ class Project {
         pegs.clear(); pegs.addAll(s.pegs)
         axes.clear(); axes.addAll(s.axes)
         drawings.clear(); drawings.addAll(s.drawings)
+        barres.clear(); barres.addAll(s.barres)
         sel = null
     }
 
@@ -629,6 +694,69 @@ class Project {
     }
     fun updateWall(w: Wall) { val i = walls.indexOfFirst { it.id == w.id }; if (i >= 0) walls[i] = w }
     fun updateOpening(o: Opening) { val i = openings.indexOfFirst { it.id == o.id }; if (i >= 0) openings[i] = o }
+    fun updateBarre(b: Barre) { val i = barres.indexOfFirst { it.id == b.id }; if (i >= 0) barres[i] = b }
+
+    /**
+     * Pose une poutre ou un garde-corps sur chaque segment du tracé. Un seul « Retour » les retire tous.
+     * Une poutre dont le dessous n'a pas été réglé se cale sous le haut des murs de l'étage. Renvoie un message si rien n'est posé.
+     */
+    fun addBarres(kind: BarKind, segs: List<Pair<Pair<Float, Float>, Pair<Float, Float>>>): String? {
+        val tpl = if (kind == BarKind.POUTRE) tplBeam else tplRail
+        val ok = segs.filter { hypot(it.second.first - it.first.first, it.second.second - it.first.second) >= 0.1f }
+        if (ok.isEmpty()) return "Tracé trop court : tirez au moins 10 cm"
+        snapshot()
+        val top = walls.filter { it.lv == level }.maxOfOrNull { it.h }
+        val z = if (kind == BarKind.POUTRE && abs(tpl.z - BEAM_Z_AUTO) < 0.0001f && top != null) (top - tpl.h).coerceAtLeast(0.5f) else tpl.z
+        val ids = ok.map { (a, b) ->
+            val id = nextId++
+            barres.add(tpl.copy(id = id, ax = a.first, ay = a.second, bx = b.first, by = b.second, z = z, lv = level)); id
+        }
+        sel = if (ids.size == 1) Sel.B(ids[0]) else null
+        return null
+    }
+
+    /** Pose une poutre ou un garde-corps sur chaque côté d'un tracé (ligne, ou contour fermé : rectangle, cercle…). */
+    fun addBarreShape(kind: BarKind, pts: List<Pair<Float, Float>>, closed: Boolean): String? {
+        val segs = ArrayList<Pair<Pair<Float, Float>, Pair<Float, Float>>>()
+        for (i in 0 until (if (closed) pts.size else pts.size - 1)) segs.add(pts[i] to pts[(i + 1) % pts.size])
+        return addBarres(kind, segs)
+    }
+
+    /** Change la longueur d'une poutre ou d'un garde-corps : le point de départ reste en place, l'autre bout avance ou recule. */
+    fun resizeBarre(id: Long, newLen: Float) {
+        val b = barres.firstOrNull { it.id == id } ?: return
+        val l = b.len.coerceAtLeast(1e-4f)
+        val nl = newLen.coerceAtLeast(0.1f)
+        updateBarre(b.copy(bx = rm(b.ax + (b.bx - b.ax) / l * nl), by = rm(b.ay + (b.by - b.ay) / l * nl)))
+    }
+
+    /** Côtés d'une dalle qui portent un garde-corps : tous, sauf ceux qui longent un mur (le côté de la porte du balcon). */
+    fun railEdges(sl: Slab): List<Pair<Pair<Float, Float>, Pair<Float, Float>>> {
+        if (sl.rail <= 0f || sl.pts.size < 3) return emptyList()
+        val out = ArrayList<Pair<Pair<Float, Float>, Pair<Float, Float>>>()
+        for (i in sl.pts.indices) {
+            val a = sl.pts[i]; val b = sl.pts[(i + 1) % sl.pts.size]
+            val l = hypot(b.first - a.first, b.second - a.second)
+            if (l < 0.05f) continue
+            val mx = (a.first + b.first) / 2; val my = (a.second + b.second) / 2
+            val ex = (b.first - a.first) / l; val ey = (b.second - a.second) / l
+            val onWall = walls.any { w ->
+                w.lv == sl.lv && w.len > 0.05f && segDist(mx, my, w.ax, w.ay, w.bx, w.by) <= w.t / 2 + 0.12f &&
+                    abs(ex * (w.by - w.ay) - ey * (w.bx - w.ax)) / w.len < 0.15f
+            }
+            if (!onWall) out.add(a to b)
+        }
+        return out
+    }
+
+    /** Change le genre de la dalle choisie, ou celui des prochaines dalles (balcon, terrasse, plafond…). */
+    fun setSlabSub(sub: SlabSub, id: Long? = null) {
+        val wallTop = walls.filter { it.lv == level }.maxOfOrNull { it.h }
+        if (id == null) { tplSlab = slabWithSub(tplSlab, sub, level, wallTop); return }
+        val sl = slabs.firstOrNull { it.id == id } ?: return
+        updateSlab(slabWithSub(sl, sub, sl.lv, walls.filter { it.lv == sl.lv }.maxOfOrNull { it.h }))
+    }
+
     fun updateColumn(c: Poteau) { val i = columns.indexOfFirst { it.id == c.id }; if (i >= 0) columns[i] = c }
     fun addSurface(pts: List<Pair<Float, Float>>) { snapshot(); val id = nextId++; slabs.add(tplSurf.copy(id = id, pts = pts, lv = level)); sel = Sel.S(id) }
     /** Étage le plus haut (visible) qui porte des murs : c'est là que s'appuie le toit. */
@@ -1203,6 +1331,7 @@ class Project {
             texts[i] = t.copy(x = mx(t.x, t.y), y = my(t.x, t.y), lx = if (t.lead) mx(t.lx, t.ly) else t.lx, ly = if (t.lead) my(t.lx, t.ly) else t.ly)
         }
         for (i in drawings.indices) { val d = drawings[i]; drawings[i] = d.copy(pts = d.pts.map { q -> mx(q.first, q.second) to my(q.first, q.second) }) }
+        for (i in barres.indices) { val b = barres[i]; barres[i] = b.copy(ax = mx(b.ax, b.ay), ay = my(b.ax, b.ay), bx = mx(b.bx, b.by), by = my(b.bx, b.by)) }
         for (i in slabs.indices) { val sl = slabs[i]; slabs[i] = sl.copy(pts = sl.pts.map { q -> mx(q.first, q.second) to my(q.first, q.second) }) }
         for (i in axes.indices) { val a = axes[i]; axes[i] = a.copy(x1 = mx(a.x1, a.y1), y1 = my(a.x1, a.y1), x2 = mx(a.x2, a.y2), y2 = my(a.x2, a.y2)) }
         for (i in pegs.indices) {
@@ -1279,7 +1408,7 @@ class Project {
 
     /** Un point libre, à droite de ce qui existe déjà, pour ajouter un plan sans le superposer. */
     fun freeOrigin(): Pair<Float, Float> {
-        if (walls.isEmpty() && columns.isEmpty() && slabs.isEmpty() && decos.isEmpty() && stairs.isEmpty() && texts.isEmpty() && drawings.isEmpty()) return 1f to 1f
+        if (walls.isEmpty() && columns.isEmpty() && slabs.isEmpty() && decos.isEmpty() && stairs.isEmpty() && texts.isEmpty() && drawings.isEmpty() && barres.isEmpty()) return 1f to 1f
         val b = bounds()
         return (b[2] + 3f) to b[1]
     }
@@ -1350,6 +1479,7 @@ class Project {
                 is Sel.P -> { pegs.removeAll { it.id == s.id } }
                 is Sel.X -> { axes.removeAll { it.id == s.id } }
                 is Sel.G -> { drawings.removeAll { it.id == s.id } }
+                is Sel.B -> { barres.removeAll { it.id == s.id } }
             }
         }
         multi = emptyList()
@@ -2154,6 +2284,8 @@ class Project {
             for (pt in sl.pts) { pa.put(pt.first.toDouble()); pa.put(pt.second.toDouble()) }
             o.put("id", sl.id); o.put("pts", pa); o.put("z", sl.z.toDouble()); o.put("t", sl.t.toDouble())
             o.put("mat", sl.mat.name); o.put("tint", sl.tint); o.put("name", sl.name)
+            if (sl.sub != SlabSub.DALLE) o.put("sub", sl.sub.name)
+            if (sl.rail > 0f) { o.put("rail", sl.rail.toDouble()); o.put("railStyle", sl.railStyle.name) }
             if (sl.lv != 0) o.put("lv", sl.lv)
             sa.put(o)
         }
@@ -2204,6 +2336,17 @@ class Project {
             da2.put(o)
         }
         root.put("drawings", da2)
+        val ba = JSONArray()
+        for (b in barres) {
+            val o = JSONObject()
+            o.put("id", b.id); o.put("kind", b.kind.name)
+            o.put("ax", b.ax.toDouble()); o.put("ay", b.ay.toDouble()); o.put("bx", b.bx.toDouble()); o.put("by", b.by.toDouble())
+            o.put("w", b.w.toDouble()); o.put("h", b.h.toDouble()); o.put("z", b.z.toDouble())
+            o.put("mat", b.mat.name); o.put("tint", b.tint); o.put("style", b.style.name)
+            if (b.lv != 0) o.put("lv", b.lv)
+            ba.put(o)
+        }
+        root.put("barres", ba)
         val pa = JSONArray()
         for (pg in pegs) {
             val o = JSONObject()
@@ -2237,7 +2380,7 @@ class Project {
 
     fun fromJson(txt: String) {
         val root = JSONObject(txt)
-        walls.clear(); openings.clear(); columns.clear(); slabs.clear(); decos.clear(); stairs.clear(); texts.clear(); pegs.clear(); axes.clear(); drawings.clear(); drawPts = emptyList(); drawTip = null; trimFirst = null; axePending = null; pegMode = 0; history.clear(); future.clear(); multi = emptyList()
+        walls.clear(); openings.clear(); columns.clear(); slabs.clear(); decos.clear(); stairs.clear(); texts.clear(); pegs.clear(); axes.clear(); drawings.clear(); barres.clear(); drawPts = emptyList(); drawTip = null; trimFirst = null; axePending = null; pegMode = 0; history.clear(); future.clear(); multi = emptyList()
         var maxId = 0L
         root.optJSONArray("walls")?.let { a ->
             for (i in 0 until a.length()) {
@@ -2280,7 +2423,8 @@ class Project {
                 while (k + 1 < pa.length()) { pts.add(pa.getDouble(k).toFloat() to pa.getDouble(k + 1).toFloat()); k += 2 }
                 slabs.add(Slab(
                     id = o.getLong("id"), pts = pts, z = o.fl("z", 0f), t = o.fl("t", 0.15f),
-                    mat = o.enm("mat", Mat.BETON), tint = o.tn("tint"), name = o.optString("name", "Dalle"), lv = o.optInt("lv", 0)))
+                    mat = o.enm("mat", Mat.BETON), tint = o.tn("tint"), name = o.optString("name", "Dalle"), lv = o.optInt("lv", 0),
+                    sub = o.enm("sub", SlabSub.DALLE), rail = o.fl("rail", 0f).coerceIn(0f, 2.5f), railStyle = o.enm("railStyle", RailStyle.BARREAUX)))
                 maxId = max(maxId, o.getLong("id"))
             }
         }
@@ -2339,6 +2483,20 @@ class Project {
                 maxId = max(maxId, o.getLong("id"))
             }
         }
+        root.optJSONArray("barres")?.let { a ->
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                val kind = o.enm("kind", BarKind.POUTRE)
+                val dflt = barreDefaults(kind)
+                val b = Barre(
+                    id = o.getLong("id"), kind = kind, ax = o.fl("ax", 0f), ay = o.fl("ay", 0f), bx = o.fl("bx", 0f), by = o.fl("by", 0f),
+                    w = o.fl("w", dflt.w).coerceIn(0.01f, 2f), h = o.fl("h", dflt.h).coerceIn(0.02f, 4f), z = o.fl("z", dflt.z).coerceIn(-1f, 12f),
+                    mat = o.enm("mat", dflt.mat), tint = o.tn("tint"), style = o.enm("style", RailStyle.BARREAUX), lv = o.optInt("lv", 0))
+                if (b.len < 0.01f) continue
+                barres.add(b)
+                maxId = max(maxId, o.getLong("id"))
+            }
+        }
         root.optJSONArray("pegs")?.let { a ->
             for (i in 0 until a.length()) {
                 val o = a.getJSONObject(i)
@@ -2370,7 +2528,7 @@ class Project {
         nextId = max(root.optLong("nextId", 1L), maxId + 1)
         floorH = root.fl("floorH", 3.0f).coerceIn(2.2f, 5f)
         lvMin = root.optInt("lvMin", -1); lvMax = root.optInt("lvMax", 1)
-        val used = walls.map { it.lv } + columns.map { it.lv } + slabs.map { it.lv } + decos.map { it.lv } + stairs.map { it.lv } + texts.map { it.lv } + pegs.map { it.lv } + drawings.map { it.lv }
+        val used = walls.map { it.lv } + columns.map { it.lv } + slabs.map { it.lv } + decos.map { it.lv } + stairs.map { it.lv } + texts.map { it.lv } + pegs.map { it.lv } + drawings.map { it.lv } + barres.map { it.lv }
         if (used.isNotEmpty()) { lvMin = min(lvMin, used.min()); lvMax = max(lvMax, used.max()) }
         lvMin = lvMin.coerceIn(-3, 0); lvMax = lvMax.coerceIn(0, 9)
         level = root.optInt("level", 0).coerceIn(lvMin, lvMax)
@@ -2453,6 +2611,9 @@ class Project {
             drawings.lastOrNull { it.lv == level && it.kind != DKind.HATCH && dessinHit(it, x, y, 0.12f) }?.let { return Sel.G(it.id) }
             if (only == Tool.DRAW) return drawings.lastOrNull { it.lv == level && it.kind == DKind.HATCH && dessinHit(it, x, y, 0.12f) }?.let { Sel.G(it.id) }
         }
+        if (only == Tool.BEAM || only == Tool.RAIL) {
+            return barres.lastOrNull { it.lv == level && (only == Tool.BEAM) == (it.kind == BarKind.POUTRE) && segDist(x, y, it.ax, it.ay, it.bx, it.by) <= max(it.w / 2, 0.1f) + max(0.1f, wallR - 0.25f) }?.let { Sel.B(it.id) }
+        }
         if (only == null || only == Tool.DOOR || only == Tool.WINDOW) {
             openings.firstOrNull { op ->
                 (only == null || (only == Tool.DOOR) == (op.type == OType.DOOR)) &&
@@ -2490,6 +2651,7 @@ class Project {
         }?.let { return Sel.T(it.id) }
         if (only != null) return null
         nearestWall(x, y, wallR)?.let { return Sel.W(it.first.id) }
+        barres.lastOrNull { it.lv == level && segDist(x, y, it.ax, it.ay, it.bx, it.by) <= max(it.w / 2, 0.1f) + 0.1f }?.let { return Sel.B(it.id) }
         slabs.lastOrNull { it.lv == level && inside(it.pts, x, y) }?.let { return Sel.S(it.id) }
         drawings.lastOrNull { it.lv == level && it.kind == DKind.HATCH && dessinHit(it, x, y, 0.05f) }?.let { return Sel.G(it.id) }
         return null
@@ -2511,6 +2673,7 @@ class Project {
     private var mvStair: Stair? = null
     private var mvText: Texte? = null
     private var mvDraw: Dessin? = null
+    private var mvBarre: Barre? = null
     private var mvPeg: Piquet? = null
 
     private var mvFixed: Pair<Float, Float>? = null
@@ -2527,6 +2690,7 @@ class Project {
     private var gStairs: List<Stair> = emptyList()
     private var gTexts: List<Texte> = emptyList()
     private var gDraws: List<Dessin> = emptyList()
+    private var gBarres: List<Barre> = emptyList()
     private var gPegs: List<Piquet> = emptyList()
     private var gOps: List<Opening> = emptyList()
     private var gLinked: List<Pair<Wall, Boolean>> = emptyList()
@@ -2534,7 +2698,7 @@ class Project {
     private fun beginGroup(x: Float, y: Float) {
         snapshot()
         mvStart = x to y; mvFixed = null
-        mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvStair = null; mvText = null; mvPeg = null; mvDraw = null; mvLinked = emptyList(); mvMode = 0
+        mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvStair = null; mvText = null; mvPeg = null; mvDraw = null; mvBarre = null; mvLinked = emptyList(); mvMode = 0
         val cur = multi
         gWalls = cur.filterIsInstance<Sel.W>().mapNotNull { s -> walls.firstOrNull { it.id == s.id } }
         val wid = gWalls.map { it.id }.toSet()
@@ -2545,6 +2709,7 @@ class Project {
         gTexts = cur.filterIsInstance<Sel.L>().mapNotNull { s -> texts.firstOrNull { it.id == s.id } }
         gPegs = cur.filterIsInstance<Sel.P>().mapNotNull { s -> pegs.firstOrNull { it.id == s.id } }
         gDraws = cur.filterIsInstance<Sel.G>().mapNotNull { s -> drawings.firstOrNull { it.id == s.id } }
+        gBarres = cur.filterIsInstance<Sel.B>().mapNotNull { s -> barres.firstOrNull { it.id == s.id } }
         // une porte ou une fenêtre dont le mur est aussi choisi suit son mur ; sinon elle glisse le long de son mur
         gOps = cur.filterIsInstance<Sel.O>().mapNotNull { s -> openings.firstOrNull { it.id == s.id } }.filter { it.wallId !in wid }
         val linked = ArrayList<Pair<Wall, Boolean>>()
@@ -2568,6 +2733,7 @@ class Project {
         for (st in gStairs) updateStair(st.copy(x = st.x + dx, y = st.y + dy))
         for (tx in gTexts) updateText(tx.shifted(dx, dy))
         for (dr in gDraws) updateDessin(dr.copy(pts = dr.pts.map { (it.first + dx) to (it.second + dy) }))
+        for (b in gBarres) updateBarre(b.copy(ax = b.ax + dx, ay = b.ay + dy, bx = b.bx + dx, by = b.by + dy))
         for (pg in gPegs) updatePeg(pg.copy(x = pg.x + dx, y = pg.y + dy, free = true))
         for (sl in gSlabs) updateSlab(sl.copy(pts = sl.pts.map { (it.first + dx) to (it.second + dy) }))
         for (o in gOps) {
@@ -2608,6 +2774,10 @@ class Project {
             val cw = walls.firstOrNull { it.id == cur.id && it.lv == level }
             if (cw != null && (hypot(x - cw.ax, y - cw.ay) < grab || hypot(x - cw.bx, y - cw.by) < grab)) s = cur
         }
+        if (cur is Sel.B) {
+            val cb = barres.firstOrNull { it.id == cur.id && it.lv == level }
+            if (cb != null && (hypot(x - cb.ax, y - cb.ay) < grab || hypot(x - cb.bx, y - cb.by) < grab)) s = cur
+        }
         if (s == null) s = pick(x, y, max(0.35f, grab)) ?: return false
         // un mur pris par le milieu, avec « murs reliés suivent » : il se déplace comme un groupe d'un seul mur
         if (s is Sel.W && followLinked) {
@@ -2617,7 +2787,7 @@ class Project {
             }
         }
         snapshot(); sel = s; mvStart = x to y; mvFixed = null; mvGroup = false
-        mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvStair = null; mvText = null; mvPeg = null; mvDraw = null; mvLinked = emptyList(); mvMode = 0
+        mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvStair = null; mvText = null; mvPeg = null; mvDraw = null; mvBarre = null; mvLinked = emptyList(); mvMode = 0
         when (s) {
             is Sel.W -> {
                 val w = walls.first { it.id == s.id }; mvWall = w
@@ -2648,6 +2818,11 @@ class Project {
             is Sel.L -> mvText = texts.first { it.id == s.id }
             is Sel.P -> mvPeg = pegs.first { it.id == s.id }
             is Sel.G -> mvDraw = drawings.first { it.id == s.id }
+            is Sel.B -> {
+                val b = barres.first { it.id == s.id }; mvBarre = b
+                val da = hypot(x - b.ax, y - b.ay); val db = hypot(x - b.bx, y - b.by)
+                mvMode = when { da < grab && da <= db -> 1; db < grab -> 2; else -> 0 }
+            }
             is Sel.X -> {}
         }
         return true
@@ -2700,6 +2875,20 @@ class Project {
         mvStair?.let { updateStair(it.copy(x = it.x + dx, y = it.y + dy)) }
         mvText?.let { updateText(it.shifted(dx, dy)) }
         mvDraw?.let { d -> updateDessin(d.copy(pts = d.pts.map { (it.first + dx) to (it.second + dy) })) }
+        mvBarre?.let { b ->
+            // on tire une extrémité : elle s'aimante aux bouts de murs voisins ; sinon on déplace tout l'élément
+            if (mvMode == 0) updateBarre(b.copy(ax = b.ax + dx, ay = b.ay + dy, bx = b.bx + dx, by = b.by + dy))
+            else {
+                val ex = if (mvMode == 1) b.ax else b.bx; val ey = if (mvMode == 1) b.ay else b.by
+                var tx = ex + dx; var ty = ey + dy
+                for (o in walls) {
+                    if (o.lv != b.lv) continue
+                    if (hypot(tx - o.ax, ty - o.ay) < 0.15f) { tx = o.ax; ty = o.ay; break }
+                    if (hypot(tx - o.bx, ty - o.by) < 0.15f) { tx = o.bx; ty = o.by; break }
+                }
+                if (mvMode == 1) updateBarre(b.copy(ax = tx, ay = ty)) else updateBarre(b.copy(bx = tx, by = ty))
+            }
+        }
         mvPeg?.let { updatePeg(it.copy(x = it.x + dx, y = it.y + dy, free = true)) }
         mvSlab?.let { s -> updateSlab(s.copy(pts = s.pts.map { (it.first + dx) to (it.second + dy) })) }
         mvOp?.let { o ->
@@ -2729,7 +2918,7 @@ class Project {
     }
 
     fun levelCount(k: Int): Int =
-        walls.count { it.lv == k } + columns.count { it.lv == k } + slabs.count { it.lv == k } + decos.count { it.lv == k } + stairs.count { it.lv == k } + texts.count { it.lv == k } + pegs.count { it.lv == k } + drawings.count { it.lv == k }
+        walls.count { it.lv == k } + columns.count { it.lv == k } + slabs.count { it.lv == k } + decos.count { it.lv == k } + stairs.count { it.lv == k } + texts.count { it.lv == k } + pegs.count { it.lv == k } + drawings.count { it.lv == k } + barres.count { it.lv == k }
 
     fun addLevelUp(): String {
         if (lvMax >= 9) return "Nombre maximum d'étages atteint"
@@ -3027,6 +3216,9 @@ class Project {
                     is Sel.G -> drawings.firstOrNull { it.id == sl.id }?.let { d ->
                         val nid = nextId++; drawings.add(d.copy(id = nid, pts = d.pts.map { (it.first + ox) to (it.second + oy) }, lv = toLevel)); made.add(Sel.G(nid))
                     }
+                    is Sel.B -> barres.firstOrNull { it.id == sl.id }?.let { b ->
+                        val nid = nextId++; barres.add(b.copy(id = nid, ax = b.ax + ox, ay = b.ay + oy, bx = b.bx + ox, by = b.by + oy, lv = toLevel)); made.add(Sel.B(nid))
+                    }
                     is Sel.P -> {}
                     is Sel.X -> {}
                     is Sel.O -> {}
@@ -3062,6 +3254,7 @@ class Project {
             is Sel.T -> stairs.firstOrNull { it.id == s.id }?.let { add(it.x, it.y) }
             is Sel.L -> texts.firstOrNull { it.id == s.id }?.let { add(it.x, it.y); if (it.lead) add(it.lx, it.ly) }
             is Sel.G -> drawings.firstOrNull { it.id == s.id }?.let { d -> for (q in dessinPts(d)) add(q.first, q.second) }
+            is Sel.B -> barres.firstOrNull { it.id == s.id }?.let { add(it.ax, it.ay); add(it.bx, it.by) }
             is Sel.P -> pegs.firstOrNull { it.id == s.id }?.let { add(it.x, it.y) }
             else -> {}
         }
@@ -3102,6 +3295,10 @@ class Project {
             }
             is Sel.G -> drawings.firstOrNull { it.id == s.id }?.let { d ->
                 updateDessin(d.copy(pts = d.pts.map { q -> map(q.first, q.second).let { rm(it.first) to rm(it.second) } }))
+            }
+            is Sel.B -> barres.firstOrNull { it.id == s.id }?.let { b ->
+                val a = map(b.ax, b.ay); val e = map(b.bx, b.by)
+                updateBarre(b.copy(ax = rm(a.first), ay = rm(a.second), bx = rm(e.first), by = rm(e.second)))
             }
             is Sel.P -> pegs.firstOrNull { it.id == s.id }?.let { g ->
                 val q = map(g.x, g.y); val a = map(g.nx, g.ny)
@@ -3198,6 +3395,12 @@ class Project {
         }
         is Sel.L -> texts.firstOrNull { it.id == s.id }?.let { floatArrayOf(it.x, it.y, it.x, it.y) }
         is Sel.P -> pegs.firstOrNull { it.id == s.id }?.let { floatArrayOf(it.x, it.y, it.x, it.y) }
+        is Sel.B -> barres.firstOrNull { it.id == s.id }?.let { b ->
+            val l = b.len.coerceAtLeast(1e-4f)
+            val nx = -(b.by - b.ay) / l * b.w / 2; val ny = (b.bx - b.ax) / l * b.w / 2
+            val xs = floatArrayOf(b.ax + nx, b.ax - nx, b.bx + nx, b.bx - nx); val ys = floatArrayOf(b.ay + ny, b.ay - ny, b.by + ny, b.by - ny)
+            floatArrayOf(xs.min(), ys.min(), xs.max(), ys.max())
+        }
         is Sel.G -> drawings.firstOrNull { it.id == s.id }?.let { d ->
             val p = dessinPts(d); floatArrayOf(p.minOf { it.first }, p.minOf { it.second }, p.maxOf { it.first }, p.maxOf { it.second })
         }
@@ -3213,6 +3416,7 @@ class Project {
             is Sel.T -> stairs.firstOrNull { it.id == s.id }?.let { updateStair(it.copy(x = rm(it.x + dx), y = rm(it.y + dy))) }
             is Sel.L -> texts.firstOrNull { it.id == s.id }?.let { t -> updateText(t.shifted(dx, dy).let { n -> n.copy(x = rm(n.x), y = rm(n.y)) }) }
             is Sel.G -> drawings.firstOrNull { it.id == s.id }?.let { d -> updateDessin(d.copy(pts = d.pts.map { rm(it.first + dx) to rm(it.second + dy) })) }
+            is Sel.B -> barres.firstOrNull { it.id == s.id }?.let { b -> updateBarre(b.copy(ax = rm(b.ax + dx), ay = rm(b.ay + dy), bx = rm(b.bx + dx), by = rm(b.by + dy))) }
             is Sel.P -> pegs.firstOrNull { it.id == s.id }?.let { updatePeg(it.copy(x = rm(it.x + dx), y = rm(it.y + dy), free = true)) }
             else -> {}
         }
@@ -3425,6 +3629,7 @@ class Project {
             }
         }
         for (d in drawings) for (q in dessinPts(d)) { xs.add(q.first); ys.add(q.second) }
+        for (b in barres) { xs.add(b.ax); xs.add(b.bx); ys.add(b.ay); ys.add(b.by) }
         if (xs.isEmpty() && axes.isEmpty()) return floatArrayOf(0f, 0f, 10f, 8f)
         if (axes.isNotEmpty()) {
             // les bulles et les cotes des axes se posent autour du bâtiment : on leur garde de la place

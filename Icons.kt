@@ -11,7 +11,7 @@ enum class Ico {
     SELECT, MOVE, PAN, ERASE, WALL, COLUMN, SLAB, DOOR, WINDOW, STAIR, ENTRY, SURFACE, DECO, TEXT, PEG,
     IMAGE, UNDO, TRASH, SAVE, EXPORT, FOLDER, PLAN2D, CUBE, FACADE, ROOF,
     ZOOM_IN, ZOOM_OUT, FIT, PLUS, MINUS, CHECK, SCAN, FLIP, COPY, CLOSE, LEVELS, RULER, REDO, MORE, FULL, ARROW, CHEV,
-    EDIT, TRANSFORM, DRAW, TRIM, GRID
+    EDIT, TRANSFORM, DRAW, TRIM, GRID, BEAM, RAIL, BALCONY, TERRACE, CEILING, SHAPES
 }
 
 object Icons {
@@ -219,6 +219,38 @@ object Icons {
                 poly(false, false, 6f, 4f, 6f, 18f, 20f, 18f)
                 line(3f, 4f, 9f, 4f); line(20f, 15f, 20f, 21f)
                 line(6f, 18f, 3f, 21f)
+            }
+            Ico.BEAM -> {
+                // une poutre posée sur deux appuis
+                rect(3f, 7f, 21f, 13f, true); line(6f, 13f, 6f, 20f); line(18f, 13f, 18f, 20f); line(3f, 20f, 9f, 20f); line(15f, 20f, 21f, 20f)
+            }
+            Ico.RAIL -> {
+                // main courante, poteaux et barreaux
+                line(3f, 7f, 21f, 7f); line(3f, 19f, 21f, 19f)
+                line(4.5f, 7f, 4.5f, 19f); line(19.5f, 7f, 19.5f, 19f)
+                line(9f, 9f, 9f, 17f); line(12f, 9f, 12f, 17f); line(15f, 9f, 15f, 17f)
+            }
+            Ico.BALCONY -> {
+                // une dalle en saillie avec son garde-corps
+                poly(true, true, 3f, 16f, 21f, 16f, 21f, 19.5f, 3f, 19.5f)
+                line(3f, 8f, 21f, 8f); line(3f, 8f, 3f, 16f); line(21f, 8f, 21f, 16f); line(9f, 10f, 9f, 16f); line(15f, 10f, 15f, 16f)
+            }
+            Ico.TERRACE -> {
+                // un soleil au-dessus d'un sol dallé
+                circle(17.5f, 6.5f, 2.6f, true)
+                poly(true, true, 3f, 16f, 12f, 11f, 21f, 16f, 12f, 21f)
+                line(7.5f, 13.5f, 16.5f, 18.5f); line(16.5f, 13.5f, 7.5f, 18.5f)
+            }
+            Ico.CEILING -> {
+                // le plafond, une lampe qui en descend, le sol en dessous
+                line(3f, 5f, 21f, 5f); line(12f, 5f, 12f, 9f)
+                poly(true, true, 8.5f, 14f, 10.5f, 9f, 13.5f, 9f, 15.5f, 14f)
+                line(3f, 20f, 21f, 20f)
+            }
+            Ico.SHAPES -> {
+                // un cube et une sphère
+                rect(3f, 10f, 13f, 20f, true); poly(false, false, 3f, 10f, 6.5f, 6.5f, 16.5f, 6.5f, 13f, 10f); line(13f, 20f, 16.5f, 16.5f); line(16.5f, 6.5f, 16.5f, 16.5f)
+                circle(18f, 17.5f, 3.4f, true)
             }
             Ico.GRID -> {
                 rect(4f, 4f, 20f, 20f)
