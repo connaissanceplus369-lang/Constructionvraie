@@ -379,6 +379,7 @@ object Render {
         }
         val eqP = paint(0xFF2E7D32.toInt(), Paint.Style.STROKE, 2.5f * u)
         val angP = paint(0xFF2E7D32.toInt()).apply { textSize = 20f * u; textAlign = Paint.Align.CENTER }
+        val peu = sels.count { it is Sel.W } <= 8
         for (j in p.joints()) {
             val px = sx(j.x); val py = sy(j.y)
             val k = max(0.3f * s, 16f * u)
@@ -388,7 +389,7 @@ object Render {
                 path.lineTo(px + (j.ux + j.vx) * k, py + (j.uy + j.vy) * k)
                 path.lineTo(px + j.vx * k, py + j.vy * k)
                 c.drawPath(path, eqP)
-            } else if (Sel.W(j.idA) in sels || Sel.W(j.idB) in sels) {
+            } else if (peu && (Sel.W(j.idA) in sels || Sel.W(j.idB) in sels)) {
                 c.drawText("%d°".format(j.angle.roundToInt()), px + (j.ux + j.vx) * k * 1.3f, py + (j.uy + j.vy) * k * 1.3f + 7f * u, angP)
             }
         }
@@ -477,7 +478,8 @@ object Render {
             val cand = p.walls.filter { it.lv == lvl && it.len >= 0.05f }
             val selW = sels.filterIsInstance<Sel.W>().map { it.id }.toSet()
             val skip = oppositeDupes(cand, selW)
-            for (wl in cand.filter { it.id in selW }) label(wl, true)
+            // de 1 à 8 murs choisis : chacun garde sa cote ; au-delà (un arc, tout le plan), elles se règlent comme les autres pour ne pas saturer le plan
+            for (wl in cand.filter { it.id in selW }) label(wl, selW.size <= 8)
             for (wl in cand.filter { it.id !in selW && it.id !in skip }.sortedByDescending { it.len }) label(wl, false)
         }
         for (d in draft) { c.drawPath(quad(corners(p, d)), paint(draftColor)); label(d) }

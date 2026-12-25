@@ -15,6 +15,7 @@ jobs:
           mkdir -p proj/src/main/res/drawable-nodpi
           cp ic_launcher.png proj/src/main/res/drawable-nodpi/
           cp build.gradle settings.gradle gradle.properties proj/
+          cp debug.keystore proj/ || echo "pas de cle fixe : la signature changera a chaque fabrication"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

@@ -4,6 +4,8 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -121,6 +123,32 @@ fun HomeScreen(onOpen: (String) -> Unit, onCreate: (String) -> Unit) {
     var renameText by remember { mutableStateOf("") }
     var renameErr by remember { mutableStateOf<String?>(null) }
     val fmt = remember { java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.getDefault()) }
+    // ouvrir un projet enregistré (copie de sauvegarde du plan, ou sauvegarde complète de plusieurs projets)
+    val openLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val res = try {
+                val shown = try {
+                    ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)) else null
+                    }
+                } catch (e: Exception) { null }
+                ctx.contentResolver.openInputStream(uri)?.use { Store.importer(ctx, it, shown) }
+            } catch (e: Exception) { null }
+            when {
+                res == null -> Toast.makeText(ctx, "Ce fichier n'a pas pu être ouvert.", Toast.LENGTH_LONG).show()
+                res.error != null -> Toast.makeText(ctx, res.error, Toast.LENGTH_LONG).show()
+                res.names.size == 1 -> { items = Store.list(ctx); Toast.makeText(ctx, "Projet « ${res.names[0]} » ouvert depuis la sauvegarde", Toast.LENGTH_LONG).show(); onOpen(res.names[0]) }
+                else -> { items = Store.list(ctx); Toast.makeText(ctx, "${res.names.size} projets ajoutés à « Mes projets »", Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
+    // sauvegarder tous les projets dans un seul fichier, au choix de la personne (Téléchargements, Drive…)
+    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) {
+            val n = try { ctx.contentResolver.openOutputStream(uri)?.use { Store.sauvegarder(ctx, null, it) } } catch (e: Exception) { null }
+            Toast.makeText(ctx, if (n == null) "La sauvegarde n'a pas pu être faite" else if (n == 1) "Sauvegarde faite : 1 projet" else "Sauvegarde faite : $n projets", Toast.LENGTH_LONG).show()
+        }
+    }
     Column(Modifier.fillMaxSize().systemBarsPadding().padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Image(painterResource(R.drawable.ic_launcher), null, Modifier.size(52.dp))
@@ -136,10 +164,29 @@ fun HomeScreen(onOpen: (String) -> Unit, onCreate: (String) -> Unit) {
             Spacer(Modifier.width(8.dp))
             Text("Nouveau projet", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { openLauncher.launch(arrayOf("*/*")) },
+                modifier = Modifier.weight(1f).height(52.dp), colors = btnColors(false), contentPadding = PaddingValues(horizontal = 8.dp)
+            ) {
+                IconGlyph(Ico.FOLDER, 22.dp, Color.Black)
+                Spacer(Modifier.width(6.dp))
+                Text("Ouvrir un projet enregistré", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+            }
+            Button(
+                onClick = { if (items.isEmpty()) Toast.makeText(ctx, "Il n'y a encore aucun projet à sauvegarder", Toast.LENGTH_SHORT).show() else saveLauncher.launch("Mes projets - Conception de Plan.zip") },
+                modifier = Modifier.weight(1f).height(52.dp), colors = btnColors(false), contentPadding = PaddingValues(horizontal = 8.dp)
+            ) {
+                IconGlyph(Ico.SAVE, 22.dp, Color.Black)
+                Spacer(Modifier.width(6.dp))
+                Text("Sauvegarder mes projets", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+            }
+        }
         Spacer(Modifier.height(14.dp))
         Text("Mes projets", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         if (items.isEmpty()) {
-            Text("Aucun projet pour le moment. Touchez « Nouveau projet » pour créer le premier : donnez-lui un nom, il aura son propre dossier.", fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+            Text("Aucun projet pour le moment. Touchez « Nouveau projet » pour créer le premier, ou « Ouvrir un projet enregistré » si vous avez déjà une sauvegarde.", fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             items.forEach { (nm, ts) ->
@@ -932,6 +979,10 @@ fun DessinPanel(d: Dessin, p: Project) {
         )
         if (d.kind == DKind.POLY && d.pts.size >= 3) Chip(if (d.closed) "Ouverte" else "Fermer", d.closed) { p.styleDessin(d.copy(closed = !d.closed)) }
     }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ConvertMenu(p, listOf(d.id))
+        Text("Le tracé sert de base.", fontSize = 12.sp, color = Color.Gray)
+    }
     DessinStyleRows(d) { p.styleDessin(it) }
     MovePad(p)
 }
@@ -1127,6 +1178,13 @@ fun MultiPanel(p: Project) {
         ToolBtn(Ico.COPY, "Copier", false, Modifier.width(72.dp)) { Toast.makeText(ctx, p.duplicateSelection(0.5f, 0.5f), Toast.LENGTH_SHORT).show() }
         Spacer(Modifier.width(6.dp))
         ToolBtn(Ico.TRASH, "Tout supprimer", false, Modifier.width(104.dp), Color(0xFFD32F2F)) { p.deleteSel() }
+    }
+    val gs = p.multi.filterIsInstance<Sel.G>().map { it.id }
+    if (gs.isNotEmpty()) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ConvertMenu(p, gs)
+            Text(if (gs.size == 1) "1 dessin choisi" else "${gs.size} dessins choisis", fontSize = 12.sp, color = Color.Gray)
+        }
     }
     if (ws.size == 2) {
         ToolBtn(Ico.WALL, "Joindre les 2 murs", true, Modifier.fillMaxWidth()) {

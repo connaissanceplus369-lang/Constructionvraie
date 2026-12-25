@@ -8,8 +8,14 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.net.Uri
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /** Projet actuellement ouvert (enregistrement automatique : régulier, et quand l'application passe en arrière-plan). */
 object Session {
@@ -181,6 +187,134 @@ object Store {
     }
 
     fun delete(ctx: Context, name: String) { dir(ctx, name).deleteRecursively() }
+
+    // ---- sauvegarde complète et ouverture d'un projet enregistré ----
+
+    /** Résultat de l'ouverture d'une sauvegarde : les projets ajoutés, ou la raison pour laquelle rien n'a pu l'être. */
+    class Imported(val names: List<String>, val error: String? = null)
+
+    private fun nomLibre(ctx: Context, raw: String): String {
+        var base = clean(raw)
+        if (base.isEmpty()) base = "Projet"
+        var name = base; var i = 2
+        while (dir(ctx, name).exists()) { name = "$base ($i)"; i++ }
+        return name
+    }
+
+    /** Nom d'un projet d'après le nom du fichier : « Maison_plan_1735000000000.json » devient « Maison ». */
+    fun nomDepuisFichier(file: String?): String {
+        var s = (file ?: "").trim()
+        val dot = s.lastIndexOf('.')
+        if (dot > 0 && s.length - dot <= 6) s = s.substring(0, dot)
+        s = s.replace(Regex("_plan_\\d{8,}$"), "")
+        return clean(s)
+    }
+
+    private fun planLisible(txt: String): Project? = try {
+        val t = txt.removePrefix("\uFEFF")
+        val j = JSONObject(t)
+        if (!j.has("walls")) null else Project().also { it.fromJson(t) }
+    } catch (e: Exception) { null }
+
+    private const val MAX_IMPORT = 400L * 1024 * 1024
+    private val IMG_OK = Regex("^[A-Za-z0-9_.-]{1,60}\\.jpg$", RegexOption.IGNORE_CASE)
+
+    /**
+     * Ouvre une sauvegarde : le plan d'un projet (copie de sauvegarde du plan) ou une sauvegarde complète (plans et images).
+     * Rien n'est jamais écrasé : si le nom est déjà pris, le projet ajouté prend « (2) », « (3) »…
+     */
+    fun importer(ctx: Context, input: InputStream, fichier: String?): Imported {
+        val inp = BufferedInputStream(input)
+        return try {
+            inp.mark(8)
+            val b0 = inp.read(); val b1 = inp.read()
+            inp.reset()
+            if (b0 == 'P'.code && b1 == 'K'.code) importerArchive(ctx, inp, fichier) else importerPlan(ctx, inp, fichier)
+        } catch (e: Exception) {
+            Imported(emptyList(), "Ce fichier n'a pas pu être ouvert. Choisissez un projet enregistré avec Conception de Plan.")
+        }
+    }
+
+    private fun importerPlan(ctx: Context, inp: InputStream, fichier: String?): Imported {
+        val txt = String(inp.readBytes(), Charsets.UTF_8)
+        val p = planLisible(txt) ?: return Imported(emptyList(), "Ce fichier n'est pas un projet de Conception de Plan.")
+        val nm = nomLibre(ctx, nomDepuisFichier(fichier))
+        dir(ctx, nm).mkdirs()
+        save(ctx, nm, p)
+        return Imported(listOf(nm))
+    }
+
+    private fun importerArchive(ctx: Context, inp: InputStream, fichier: String?): Imported {
+        val stage = File(ctx.filesDir, "ouverture_en_cours")
+        stage.deleteRecursively(); stage.mkdirs()
+        try {
+            val dossiers = LinkedHashMap<String, File>()          // nom du projet dans l'archive -> dossier temporaire
+            var total = 0L
+            ZipInputStream(inp).use { zin ->
+                while (true) {
+                    val e = zin.nextEntry ?: break
+                    if (e.isDirectory) continue
+                    val parts = e.name.replace('\\', '/').split('/').filter { it.isNotEmpty() }
+                    if (parts.any { it == ".." || it == "." }) continue
+                    val proj: String; val rest: List<String>
+                    when {
+                        parts.size >= 2 && parts[0] != "images" -> { proj = parts[0]; rest = parts.drop(1) }
+                        else -> { proj = ""; rest = parts }
+                    }
+                    val cible: File = when {
+                        rest.size == 1 && rest[0] == "plan.json" -> File(dossiers.getOrPut(proj) { File(stage, "p${dossiers.size}").apply { mkdirs() } }, "plan.json")
+                        rest.size == 2 && rest[0] == "images" && IMG_OK.matches(rest[1]) ->
+                            File(File(dossiers.getOrPut(proj) { File(stage, "p${dossiers.size}").apply { mkdirs() } }, "images").apply { mkdirs() }, rest[1])
+                        else -> continue
+                    }
+                    FileOutputStream(cible).use { os ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            val n = zin.read(buf); if (n < 0) break
+                            total += n
+                            if (total > MAX_IMPORT) throw IllegalStateException("trop gros")
+                            os.write(buf, 0, n)
+                        }
+                    }
+                }
+            }
+            val ajoutes = ArrayList<String>()
+            for ((proj, d) in dossiers) {
+                val f = File(d, "plan.json")
+                val p = if (f.exists()) planLisible(f.readText(Charsets.UTF_8)) else null
+                if (p == null) continue
+                val nm = nomLibre(ctx, if (proj.isNotEmpty()) proj else nomDepuisFichier(fichier))
+                val dest = dir(ctx, nm); dest.mkdirs()
+                File(d, "images").takeIf { it.isDirectory }?.copyRecursively(File(dest, "images"), overwrite = false)
+                save(ctx, nm, p)
+                ajoutes.add(nm)
+            }
+            return if (ajoutes.isEmpty()) Imported(emptyList(), "Cette sauvegarde ne contient aucun projet lisible.") else Imported(ajoutes)
+        } finally {
+            stage.deleteRecursively()
+        }
+    }
+
+    /** Écrit une sauvegarde complète (plans et images) des projets demandés, ou de tous. Retourne le nombre de projets écrits. */
+    fun sauvegarder(ctx: Context, noms: List<String>?, out: OutputStream): Int {
+        val zos = ZipOutputStream(out)
+        zos.setLevel(1)
+        var n = 0
+        for (nm in noms ?: list(ctx).map { it.first }) {
+            val d = dir(ctx, nm)
+            if (!d.isDirectory) continue
+            val p = load(ctx, nm)
+            zos.putNextEntry(ZipEntry("$nm/plan.json")); zos.write(p.toJson().toByteArray(Charsets.UTF_8)); zos.closeEntry()
+            for (img in images(ctx, nm)) {
+                val f = File(File(d, "images"), img)
+                if (!f.isFile) continue
+                zos.putNextEntry(ZipEntry("$nm/images/$img")); f.inputStream().use { it.copyTo(zos) }; zos.closeEntry()
+            }
+            n++
+        }
+        zos.finish(); zos.flush()
+        return n
+    }
 
     fun thumb(ctx: Context, name: String): Bitmap? {
         val f = File(dir(ctx, name), "plan2d.png")

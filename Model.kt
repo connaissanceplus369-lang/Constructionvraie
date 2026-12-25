@@ -388,6 +388,14 @@ fun slabWithSub(sl: Slab, sub: SlabSub, level: Int, wallTop: Float?): Slab {
 
 enum class BarKind(val label: String) { POUTRE("Poutre"), GARDE_CORPS("Garde-corps") }
 
+/** En quoi on peut transformer un dessin (polyligne, arc ou hachure) tracé sur le plan. */
+enum class ConvTo(val label: String) {
+    MUR("Mur"), POUTRE("Poutre"), GARDE("Garde-corps"), DALLE("Dalle"), BALCON("Balcon"), TERRASSE("Terrasse"),
+    PLAFOND("Plafond"), GAZON("Gazon"), POTEAUX("Poteaux");
+    /** Les genres qui demandent un contour fermé (surface). */
+    val surface: Boolean get() = this == DALLE || this == BALCON || this == TERRASSE || this == PLAFOND || this == GAZON
+}
+
 /**
  * Poutre ou garde-corps : un élément droit entre deux points du plan.
  * Poutre : w = largeur, h = hauteur de la section, z = hauteur du dessous au-dessus du plancher de l'étage.
@@ -642,7 +650,10 @@ class Project {
 
     private fun current() = Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList(), decos.toList(), stairs.toList(), texts.toList(), pegs.toList(), axes.toList(), drawings.toList(), barres.toList())
 
+    private var noSnap = false      // vrai pendant une opération qui doit ne laisser qu'un seul « Retour »
+
     private fun snapshot() {
+        if (noSnap) return
         history.addLast(current())
         if (history.size > 50) history.removeFirst()
         future.clear()
@@ -759,6 +770,107 @@ class Project {
 
     fun updateColumn(c: Poteau) { val i = columns.indexOfFirst { it.id == c.id }; if (i >= 0) columns[i] = c }
     fun addSurface(pts: List<Pair<Float, Float>>) { snapshot(); val id = nextId++; slabs.add(tplSurf.copy(id = id, pts = pts, lv = level)); sel = Sel.S(id) }
+
+    /** Garder le dessin quand on le transforme en autre chose (sinon il est remplacé par le résultat). Non enregistré dans le projet. */
+    var keepDrawing by mutableStateOf(false)
+
+    /** Un arc coupé en segments égaux : juste assez pour que la corde s'écarte de l'arc de 3 cm au plus (un grand arc donne plus de murs, un petit en donne peu). */
+    private fun arcEnSegments(d: Dessin, eps: Float): List<Pair<Float, Float>> {
+        val dense = dessinPts(d)
+        if (d.pts.size < 3 || dense.size <= 2) return dense
+        var len = 0f
+        for (i in 0 until dense.size - 1) len += hypot(dense[i + 1].first - dense[i].first, dense[i + 1].second - dense[i].second)
+        val a = d.pts[0]; val m = d.pts[1]; val b = d.pts[2]
+        val ab = hypot(m.first - a.first, m.second - a.second); val bc = hypot(b.first - m.first, b.second - m.second); val ca = hypot(a.first - b.first, a.second - b.second)
+        val aire2 = abs((m.first - a.first) * (b.second - a.second) - (b.first - a.first) * (m.second - a.second))
+        val r = ab * bc * ca / (2f * aire2).coerceAtLeast(1e-6f)
+        val pas = 2f * kotlin.math.acos((1f - eps / r).coerceIn(-1f, 1f))
+        val n = kotlin.math.ceil((len / r) / pas.coerceAtLeast(0.05f)).toInt().coerceIn(2, 48)
+        return arcPoints(a, m, b, n)
+    }
+
+    /** Contour d'un dessin, prêt à devenir un mur ou une surface : un arc devient quelques segments (écart de 3 cm au plus), les points confondus sont retirés. */
+    fun dessinContour(d: Dessin): Pair<List<Pair<Float, Float>>, Boolean> {
+        val closed = d.closed || d.kind == DKind.HATCH
+        val src = if (d.kind == DKind.ARC) arcEnSegments(d, 0.03f) else d.pts
+        val out = ArrayList<Pair<Float, Float>>()
+        for (q in src) if (out.isEmpty() || hypot(q.first - out.last().first, q.second - out.last().second) >= 0.01f) out.add(q)
+        if (closed && out.size > 1 && hypot(out[0].first - out.last().first, out[0].second - out.last().second) < 0.01f) out.removeAt(out.size - 1)
+        return out to closed
+    }
+
+    private fun slabModele(to: ConvTo): Slab {
+        if (to == ConvTo.GAZON) return tplSurf
+        val sub = when (to) { ConvTo.BALCON -> SlabSub.BALCON; ConvTo.TERRASSE -> SlabSub.TERRASSE; ConvTo.PLAFOND -> SlabSub.PLAFOND; else -> SlabSub.DALLE }
+        if (tplSlab.sub == sub) return tplSlab
+        return slabWithSub(tplSlab, sub, level, walls.filter { it.lv == level }.maxOfOrNull { it.h })
+    }
+
+    private fun pluriel(n: Int, un: String, plus: String) = if (n <= 1) "$n $un" else "$n $plus"
+
+    /**
+     * Transforme des dessins en mur, poutre, garde-corps, dalle, balcon, terrasse, plafond, gazon ou poteaux, en gardant leur tracé.
+     * Un seul « Retour » remet tout comme avant. Un dessin qui ne convient pas (trop court, pas assez de points) reste en place.
+     * Les éléments créés sont choisis à la fin, pour pouvoir régler leur épaisseur, leur hauteur, etc.
+     */
+    fun convertDrawings(ids: Collection<Long>, to: ConvTo): String {
+        val ds = drawings.filter { it.id in ids && it.lv == level }
+        if (ds.isEmpty()) return "Choisissez d'abord un dessin"
+        class Prep(val d: Dessin, val pts: List<Pair<Float, Float>>, val closed: Boolean)
+        val bons = ArrayList<Prep>(); var refus = 0
+        for (d in ds) {
+            val (pts, closed) = dessinContour(d)
+            var len = 0f
+            for (i in 0 until pts.size - 1) len += hypot(pts[i + 1].first - pts[i].first, pts[i + 1].second - pts[i].second)
+            if (closed && pts.size >= 3) len += hypot(pts[0].first - pts.last().first, pts[0].second - pts.last().second)
+            val ok = when {
+                to.surface -> pts.size >= 3 && polyArea(pts) >= 0.01f
+                to == ConvTo.POTEAUX -> pts.isNotEmpty()
+                else -> pts.size >= 2 && len >= 0.1f
+            }
+            if (ok) bons.add(Prep(d, pts, closed || to.surface)) else refus++
+        }
+        if (bons.isEmpty()) return when {
+            to.surface -> "Une surface demande un contour d'au moins trois points : fermez le dessin ou ajoutez des points"
+            else -> "Dessin trop court : il faut au moins 10 cm"
+        }
+        val wB = walls.map { it.id }.toSet(); val bB = barres.map { it.id }.toSet(); val sB = slabs.map { it.id }.toSet(); val cB = columns.map { it.id }.toSet()
+        snapshot(); noSnap = true
+        try {
+            val modele = if (to.surface) slabModele(to) else null
+            for (b in bons) when (to) {
+                ConvTo.MUR -> {
+                    val ws = outlineWalls(b.pts, tplWall, b.closed).filter { it.len >= 0.05f }
+                    val nouveaux = HashSet<Long>()
+                    for (w in ws) { val id = nextId++; walls.add(w.copy(id = id, lv = level)); nouveaux.add(id) }
+                    healJunctions(nouveaux, 0.05f)
+                }
+                ConvTo.POUTRE -> addBarreShape(BarKind.POUTRE, b.pts, b.closed)
+                ConvTo.GARDE -> addBarreShape(BarKind.GARDE_CORPS, b.pts, b.closed)
+                ConvTo.POTEAUX -> for (q in b.pts) { val id = nextId++; columns.add(tplCol.copy(id = id, x = q.first, y = q.second, lv = level)) }
+                else -> { val id = nextId++; slabs.add(modele!!.copy(id = id, pts = b.pts, lv = level)) }
+            }
+            if (!keepDrawing) { val faits = bons.map { it.d.id }.toSet(); drawings.removeAll { it.id in faits } }
+        } finally { noSnap = false }
+        val made = walls.filter { it.id !in wB }.map { Sel.W(it.id) } + barres.filter { it.id !in bB }.map { Sel.B(it.id) } +
+            slabs.filter { it.id !in sB }.map { Sel.S(it.id) } + columns.filter { it.id !in cB }.map { Sel.C(it.id) }
+        if (made.isEmpty()) { undo(); future.clear(); return "Dessin trop court pour devenir un élément" }
+        multi = made
+        val n = made.size
+        val quoi = when (to) {
+            ConvTo.MUR -> pluriel(n, "mur", "murs")
+            ConvTo.POUTRE -> pluriel(n, "poutre", "poutres")
+            ConvTo.GARDE -> pluriel(n, "garde-corps", "garde-corps")
+            ConvTo.POTEAUX -> pluriel(n, "poteau", "poteaux")
+            ConvTo.DALLE -> pluriel(n, "dalle", "dalles")
+            ConvTo.BALCON -> pluriel(n, "balcon", "balcons")
+            ConvTo.TERRASSE -> pluriel(n, "terrasse", "terrasses")
+            ConvTo.PLAFOND -> pluriel(n, "plafond", "plafonds")
+            ConvTo.GAZON -> pluriel(n, "gazon", "gazons")
+        }
+        return (if (bons.size == 1) "Dessin transformé en $quoi" else "${bons.size} dessins transformés en $quoi") +
+            (if (refus > 0) " · ${pluriel(refus, "dessin laissé", "dessins laissés")} en place (contour trop court)" else "") + ". « Retour » pour annuler."
+    }
     /** Étage le plus haut (visible) qui porte des murs : c'est là que s'appuie le toit. */
     fun topWallLevel(): Int = walls.filter { it.lv <= viewTo }.maxOfOrNull { it.lv } ?: 0
 

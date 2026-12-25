@@ -7,11 +7,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -147,6 +151,45 @@ fun ToolRail(tool: Tool, slabSub: SlabSub, onPick: (ToolDef) -> Unit) {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Transformer des dessins en mur, poutre, dalle… : un bouton qui déroule la liste des éléments possibles. */
+@Composable
+fun ConvertMenu(p: Project, ids: List<Long>, modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    val items = listOf(
+        ConvTo.MUR to Ico.WALL, ConvTo.POUTRE to Ico.BEAM, ConvTo.GARDE to Ico.RAIL,
+        ConvTo.DALLE to Ico.SLAB, ConvTo.BALCON to Ico.BALCONY, ConvTo.TERRASSE to Ico.TERRACE,
+        ConvTo.PLAFOND to Ico.CEILING, ConvTo.GAZON to Ico.SURFACE, ConvTo.POTEAUX to Ico.COLUMN
+    )
+    Box(modifier) {
+        Row(
+            Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFF0D2A6B)).clickable { open = true }.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconGlyph(Ico.TRANSFORM, 20.dp, Color.White)
+            Spacer(Modifier.width(6.dp))
+            Text("Transformer en…", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Spacer(Modifier.width(4.dp))
+            IconGlyph(Ico.CHEV, 14.dp, Color.White)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Column(Modifier.padding(6.dp)) {
+                items.chunked(3).forEach { row ->
+                    Row {
+                        row.forEach { (to, ico) ->
+                            ToolBtn(ico, to.label, false, Modifier.width(78.dp).padding(2.dp)) {
+                                open = false
+                                Toast.makeText(ctx, p.convertDrawings(ids, to), Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+                Chip("Garder le dessin : " + (if (p.keepDrawing) "oui" else "non"), p.keepDrawing) { p.keepDrawing = !p.keepDrawing }
             }
         }
     }
