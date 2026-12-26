@@ -380,7 +380,8 @@ object Render {
         val eqP = paint(0xFF2E7D32.toInt(), Paint.Style.STROKE, 2.5f * u)
         val angP = paint(0xFF2E7D32.toInt()).apply { textSize = 20f * u; textAlign = Paint.Align.CENTER }
         val peu = sels.count { it is Sel.W } <= 8
-        for (j in p.joints()) {
+        // angles et marques d'angle droit : seulement avec les cotes automatiques (sinon on mesure avec la règle)
+        if (p.cotesAuto) for (j in p.joints()) {
             val px = sx(j.x); val py = sy(j.y)
             val k = max(0.3f * s, 16f * u)
             if (abs(j.angle - 90f) < 1f) {
@@ -479,10 +480,12 @@ object Render {
             val selW = sels.filterIsInstance<Sel.W>().map { it.id }.toSet()
             val skip = oppositeDupes(cand, selW)
             // de 1 à 8 murs choisis : chacun garde sa cote ; au-delà (un arc, tout le plan), elles se règlent comme les autres pour ne pas saturer le plan
-            for (wl in cand.filter { it.id in selW }) label(wl, selW.size <= 8)
-            for (wl in cand.filter { it.id !in selW && it.id !in skip }.sortedByDescending { it.len }) label(wl, false)
+            if (p.cotesAuto) {
+                for (wl in cand.filter { it.id in selW }) label(wl, selW.size <= 8)
+                for (wl in cand.filter { it.id !in selW && it.id !in skip }.sortedByDescending { it.len }) label(wl, false)
+            }
         }
-        for (d in draft) { c.drawPath(quad(corners(p, d)), paint(draftColor)); label(d) }
+        for (d in draft) { c.drawPath(quad(corners(p, d)), paint(draftColor)); if (p.cotesAuto) label(d) }
         // poignées aux deux bouts du mur choisi : on les attrape au doigt pour allonger ou raccourcir de chaque côté
         if (sels.size == 1) {
             val ss = sels[0]
@@ -521,6 +524,7 @@ object Render {
                 }
             }
         }
+        drawRegles(c, p, lvl, u, s, sels, { v -> sx(v) }, { v -> sy(v) })
         // axes de construction (bulles A–A et intervalles), puis le piquetage : cordeau et distances entre piquets, diagonales, piquets lettrés
         drawAxes2d(c, p, u, s, sels, { v -> sx(v) }, { v -> sy(v) })
         drawPegs2d(c, p, lvl, u, sels, { v -> sx(v) }, { v -> sy(v) })
@@ -640,6 +644,56 @@ object Render {
             val first = i == 0 && pts.size >= 3 && p.drawMode != 1
             val rr = if (first) r0 * 1.3f else r0
             c.drawCircle(sx(q.first), sy(q.second), rr, dot); c.drawCircle(sx(q.first), sy(q.second), rr, ring)
+        }
+    }
+
+    /**
+     * Règles : ligne de cote écartée de la mesure, traits de rappel, repères obliques aux deux bouts et pastille bleue portant la valeur
+     * (on la touche pour régler la dimension). Les règles posées du niveau sont toujours tracées ; celle d'un mur n'apparaît que pour le mur
+     * que l'on vient de toucher, tant que les cotes automatiques sont coupées.
+     */
+    private fun drawRegles(c: Canvas, p: Project, lvl: Int, u: Float, s: Float, sels: List<Sel>, sx: (Float) -> Float, sy: (Float) -> Float) {
+        val blue = 0xFF1565C0.toInt()
+        val lp = paint(blue, Paint.Style.STROKE, max(2f * u, 1.6f))
+        val ext = paint(0xFF64B5F6.toInt(), Paint.Style.STROKE, max(1.2f * u, 1f))
+        val fill = paint(blue)
+        val tt = paint(Color.WHITE).apply { textSize = 22f * u; textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+        fun one(x1: Float, y1: Float, x2: Float, y2: Float, off: Float) {
+            val px1 = sx(x1); val py1 = sy(y1); val px2 = sx(x2); val py2 = sy(y2)
+            val len = hypot(px2 - px1, py2 - py1)
+            if (len < 2f) return
+            val g = p.regleGeo(x1, y1, x2, y2, off)
+            val ax = sx(g[0]); val ay = sy(g[1]); val bx = sx(g[2]); val by = sy(g[3])
+            val dx = (px2 - px1) / len; val dy = (py2 - py1) / len
+            val nx = g[6]; val ny = g[7]
+            val sg = if (off >= 0f) 1f else -1f
+            if (abs(off) * s > 3f * u) {
+                val gap = 3f * u * sg; val over = 6f * u * sg
+                c.drawLine(px1 + nx * gap, py1 + ny * gap, ax + nx * over, ay + ny * over, ext)
+                c.drawLine(px2 + nx * gap, py2 + ny * gap, bx + nx * over, by + ny * over, ext)
+            }
+            c.drawLine(ax, ay, bx, by, lp)
+            val tk = 7f * u
+            for (q in listOf(ax to ay, bx to by)) {
+                c.drawLine(q.first - (dx + nx) * tk, q.second - (dy + ny) * tk, q.first + (dx + nx) * tk, q.second + (dy + ny) * tk, lp)
+            }
+            val txt = fmtM(hypot(x2 - x1, y2 - y1), p.mmOn)
+            val tw = tt.measureText(txt) + 18f * u
+            val mx = sx(g[4]); val my = sy(g[5])
+            val rc = RectF(mx - tw / 2, my - 15f * u, mx + tw / 2, my + 15f * u)
+            c.drawRoundRect(rc, 9f * u, 9f * u, fill)
+            c.drawText(txt, mx, my + 7.5f * u, tt)
+        }
+        for (r in p.regles) if (r.lv == lvl) one(r.x1, r.y1, r.x2, r.y2, r.off)
+        if (!p.cotesAuto && sels.size == 1) {
+            val ss = sels[0]
+            if (ss is Sel.W && ss.id == p.regleSur) {
+                p.walls.firstOrNull { it.id == ss.id && it.lv == lvl }?.let { w -> if (w.len >= 0.05f) one(w.ax, w.ay, w.bx, w.by, p.wallRegleOff(w)) }
+            }
+        }
+        p.reglePending?.let { pt ->
+            c.drawCircle(sx(pt.first), sy(pt.second), 8f * u, fill)
+            c.drawCircle(sx(pt.first), sy(pt.second), 8f * u, paint(Color.WHITE, Paint.Style.STROKE, 2.5f * u))
         }
     }
 

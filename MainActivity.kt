@@ -47,6 +47,10 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -872,14 +876,19 @@ fun TransformPanel(p: Project) {
 
 @Composable
 fun MeasurePanel(p: Project) {
+    val ctx = LocalContext.current
     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Chip("Mètre automatique", p.measureMode == 0) { p.measureMode = 0; p.clearMeasures() }
-        Chip("Entre 2 points", p.measureMode == 1) { p.measureMode = 1; p.clearMeasures() }
+        Chip("Poser une règle", p.measureMode == 1) { p.measureMode = 1; p.clearMeasures() }
         Chip("Effacer les mesures", false) { p.clearMeasures() }
+        if (p.regles.any { it.lv == p.level }) Chip("Retirer les règles", false) {
+            val n = p.clearRegles()
+            Toast.makeText(ctx, if (n == 1) "1 règle retirée. « Retour » la remet." else "$n règles retirées. « Retour » les remet.", Toast.LENGTH_SHORT).show()
+        }
     }
     Text(
-        if (p.measureMode == 0) "Touchez l'intérieur d'une pièce : largeur et longueur. Touchez un mur : sa longueur, ses faces intérieure et extérieure, son épaisseur."
-        else "Touchez le point de départ, puis le point d'arrivée : distance, mesure horizontale et mesure verticale.",
+        if (p.measureMode == 0) "Touchez l'intérieur d'une pièce : largeur et longueur. Touchez un mur : sa longueur, ses faces, son épaisseur. Touchez ensuite la valeur affichée pour entrer la dimension voulue : les murs suivent."
+        else "Touchez le point de départ, puis le point d'arrivée : la règle reste sur le plan. Touchez sa valeur pour entrer la dimension voulue ; les murs suivent.",
         fontSize = 12.sp
     )
 }
@@ -1027,9 +1036,12 @@ fun PrecisionMenu(p: Project) {
                 ChipGroup("Grille du plan", grids.map { (if (it == 0f) "Sans grille" else stepName(it)) to (p.gridStep == it) }, 3) { p.gridStep = grids[it] }
                 val steps = listOf(0f, 0.01f, 0.05f, 0.1f, 0.25f, 0.5f, 1f)
                 ChipGroup("Les points tombent sur", steps.map { (if (it == 0f) "Libre" else stepName(it)) to (p.snapStep == it) }, 3) { p.snapStep = steps[it] }
-                ChipGroup("Aimants et affichage", listOf("Bouts des murs" to p.snapEnds, "Milieux des murs" to p.snapMid, "Cotes au millimètre" to p.mmOn), 2) {
-                    when (it) { 0 -> p.snapEnds = !p.snapEnds; 1 -> p.snapMid = !p.snapMid; else -> p.mmOn = !p.mmOn }
+                ChipGroup("Aimants et affichage", listOf("Bouts des murs" to p.snapEnds, "Milieux des murs" to p.snapMid), 2) {
+                    when (it) { 0 -> p.snapEnds = !p.snapEnds; else -> p.snapMid = !p.snapMid }
                 }
+                // Les deux libellés les plus longs, chacun sur sa ligne, pour ne jamais être coupés sur un petit écran.
+                ChipGroup(null, listOf("Cotes au millimètre" to p.mmOn), 1) { p.mmOn = !p.mmOn }
+                ChipGroup(null, listOf("Cotes automatiques" to p.cotesAuto), 1) { p.cotesAuto = !p.cotesAuto }
             }
         }
     }
@@ -1037,8 +1049,8 @@ fun PrecisionMenu(p: Project) {
 
 /** Un titre et des pastilles à choisir, rangées par lignes de perRow : la pastille foncée est celle qui est active. */
 @Composable
-private fun ChipGroup(title: String, items: List<Pair<String, Boolean>>, perRow: Int, onPick: (Int) -> Unit) {
-    Text(title, Modifier.padding(top = 4.dp), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0D2A6B))
+private fun ChipGroup(title: String?, items: List<Pair<String, Boolean>>, perRow: Int, onPick: (Int) -> Unit) {
+    if (title != null) Text(title, Modifier.padding(top = 4.dp), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0D2A6B))
     items.withIndex().chunked(perRow).forEach { row ->
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { row.forEach { (i, it) -> Chip(it.first, it.second) { onPick(i) } } }
     }
@@ -1232,7 +1244,7 @@ fun PropsPanel(
     when {
         tool == Tool.DUPLICATE -> { title = "Dupliquer"; hint = "Copier des éléments" }
         tool == Tool.TRANSFORM -> { title = "Transformer"; hint = "Tourner, retourner, décaler, aligner ou diviser" }
-        tool == Tool.MEASURE -> { title = "Mètre"; hint = "Mesurer sur le plan" }
+        tool == Tool.MEASURE -> { title = "Règle"; hint = "Mesurer, puis toucher une mesure pour entrer la dimension voulue" }
         tool == Tool.TRIM -> { title = "Ajuster"; hint = "Refermer un coin, prolonger ou couper des murs" }
         p.multi.size >= 2 -> { title = "${p.multi.size} éléments choisis" }
         sel is Sel.W -> { title = "Mur choisi"; deletable = true }
@@ -1734,6 +1746,84 @@ fun AxeDialog(p: Project, dlg: AxeDlg) {
  * Fenêtre « Intervalle entre deux axes » : la mesure détectée est proposée, on la change et les murs suivent.
  * Trois façons de mesurer : d'axe en axe, entre les faces intérieures des murs, ou hors tout.
  */
+/** Mesure en mètres pour une zone de saisie, selon la précision choisie (4,5 ; 3,85 ; avec « au millimètre » : 3,854). */
+private fun rTxt(m: Float, mm: Boolean): String = (if (mm) "%.3f" else "%.2f").format(m).trimEnd('0').trimEnd('.', ',')
+
+/** « Régler la dimension » : on tape la mesure voulue, on choisit ce qui reste en place, et les murs suivent. */
+@Composable
+fun RegleDialog(p: Project, dlg: RegleDlg) {
+    val ctx = LocalContext.current
+    val g = p.regleDe(dlg)
+    if (g == null) {
+        LaunchedEffect(dlg) { p.regleDialog = null }
+        return
+    }
+    val len = hypot(g[2] - g[0], g[3] - g[1])
+    val horiz = abs(g[2] - g[0]) >= abs(g[3] - g[1])
+    val startFirst = if (horiz) g[0] <= g[2] else g[1] <= g[3]
+    val n1 = if (horiz) "Gauche" else "Haut"; val n2 = if (horiz) "Droite" else "Bas"
+    val startName = if (startFirst) n1 else n2; val endName = if (startFirst) n2 else n1
+    var keepStart by remember(dlg) { mutableStateOf(true) }
+    var follow by remember(dlg) { mutableStateOf(p.regleFollow) }
+    var txt by remember(dlg) { mutableStateOf(rTxt(len, p.mmOn)) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(dlg) { try { focus.requestFocus() } catch (e: Exception) { } }
+    val off = g[4]
+    AlertDialog(
+        onDismissRequest = { if (System.currentTimeMillis() - dlg.openedAt > 700L) p.regleDialog = null },
+        title = { Text(when (dlg.kind) { 0 -> "Règle"; 1 -> "Longueur du mur"; else -> "Mesure" }) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Mesure actuelle : " + fmtM(len, p.mmOn), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text("Dimension voulue", fontSize = 12.sp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BasicTextField(
+                        value = txt, onValueChange = { txt = it }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        textStyle = TextStyle(fontSize = 18.sp, color = Color.Black, fontWeight = FontWeight.Bold),
+                        modifier = Modifier.width(110.dp).border(1.dp, Color.Gray, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 10.dp).focusRequester(focus)
+                    )
+                    Text("m", fontSize = 16.sp)
+                }
+                Text("Ce qui reste en place", fontSize = 12.sp)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Chip(startName, keepStart) { keepStart = true }
+                    Chip(endName, !keepStart) { keepStart = false }
+                }
+                Chip("Tout ce qui est après suit : " + (if (follow) "oui" else "non"), follow) { follow = !follow }
+                Text(
+                    if (follow) "L'autre côté glisse, avec les murs et tout ce qui se trouve au-delà, pour respecter la nouvelle dimension."
+                    else "Seuls les murs posés sur ce bout suivent ; les autres s'étirent.",
+                    fontSize = 12.sp, color = Color(0xFF455A64)
+                )
+                if (dlg.kind == 0) {
+                    Text("Place de la règle", fontSize = 12.sp)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Chip("Sur la mesure", abs(off) < 0.001f) { p.regleOff(dlg.id, 0f) }
+                        Chip("D'un côté", off > 0.001f) { p.regleOff(dlg.id, 0.6f) }
+                        Chip("De l'autre côté", off < -0.001f) { p.regleOff(dlg.id, -0.6f) }
+                    }
+                    Chip("Supprimer cette règle", false) { p.deleteRegle(dlg.id); p.regleDialog = null }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val v = txt.replace(',', '.').toFloatOrNull()
+                if (v == null || v <= 0f) {
+                    Toast.makeText(ctx, "Entrez une mesure en mètres, par exemple 4,50", Toast.LENGTH_SHORT).show()
+                } else {
+                    val msg = p.applyRegle(dlg, v, keepStart, follow)
+                    Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+                    if (!msg.contains("impossible") && !msg.contains("trop courte") && !msg.contains("n'existe plus")) p.regleDialog = null
+                }
+            }) { Text("Valider") }
+        },
+        dismissButton = { TextButton(onClick = { p.regleDialog = null }) { Text("Annuler") } }
+    )
+}
+
 @Composable
 fun GapDialog(p: Project, dlg: GapDlg) {
     val ctx = LocalContext.current
@@ -1991,7 +2081,7 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
-                0 -> PlanEditor(project, tool, forme, pickMode, full) { full = !full }
+                0 -> PlanEditor(project, tool, forme, pickMode, full, { t -> tool = t; pickMode = true; if (t != Tool.MEASURE) project.clearMeasures() }) { full = !full }
                 1 -> Box(Modifier.fillMaxSize()) {
                     Scene(project, yaw, pitch, zoom, false, Modifier.fillMaxSize(), orbit, dims3d, texts3d, pegs3d, real3d)
                     Column(Modifier.align(Alignment.TopStart).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2068,6 +2158,7 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
     project.pegDialog?.let { PegDialog(project, it) }
     project.axeDialog?.let { AxeDialog(project, it) }
     project.gapDialog?.let { GapDialog(project, it) }
+    project.regleDialog?.let { RegleDialog(project, it) }
 }
 
 @Composable
@@ -2079,7 +2170,7 @@ fun Scene(p: Project, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, mod
 }
 
 @Composable
-fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Boolean, onFull: () -> Unit) {
+fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Boolean, onPickTool: (Tool) -> Unit, onFull: () -> Unit) {
     val ctx = LocalContext.current
     var scale by remember { mutableFloatStateOf(70f) }
     var off by remember { mutableStateOf(Offset(60f, 60f)) }
@@ -2094,6 +2185,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
         if (tool != Tool.PEG) p.axePending = null
         if (tool != Tool.DRAW) p.drawCancel()
         if (tool != Tool.TRIM) p.trimFirst = null
+        if (tool != Tool.MEASURE) p.reglePending = null
     }
     fun toW(o: Offset) = Offset((o.x - off.x) / scale, (o.y - off.y) / scale)
     fun zoomBy(f: Float) {
@@ -2109,6 +2201,83 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
         }
         return res
     }
+
+    // ----- gestes : toucher, double toucher
+    val dens = LocalDensity.current.density
+    val toolNow by rememberUpdatedState(tool)
+    val pickNow by rememberUpdatedState(pickMode)
+    val pickToolNow by rememberUpdatedState(onPickTool)
+    fun pxU() = minOf(vs.width, vs.height).coerceAtLeast(1) / 900f
+
+    /** La pastille d'une règle ou d'une mesure qui se trouve sous le doigt : on la touche pour régler la dimension. */
+    fun regleHit(o: Offset): RegleDlg? {
+        val u = pxU()
+        for (c in p.regleCibles(toolNow == Tool.MEASURE)) {
+            val cx = c.cx * scale + off.x; val cy = c.cy * scale + off.y
+            if (abs(cx - o.x) <= 66f * u && abs(cy - o.y) <= 26f * u) return c.dlg
+        }
+        return null
+    }
+
+    /** Un toucher fait-il quelque chose avec l'outil actif ? (les outils qui tracent au glisser, la vue et le déplacement : non) */
+    fun tapActive(): Boolean { val t = toolNow; return (pickNow && t in PICKABLE) || !(t == Tool.PAN || t == Tool.MOVE || t in OUTILS_AU_GLISSE) }
+
+    /** Un toucher sur un élément existant attend un instant : si un second suit, c'est un double toucher (choisir l'élément et son outil). */
+    fun wantsDelay(o: Offset): Boolean {
+        val t = toolNow
+        if (pickNow && t in PICKABLE) return false
+        if (t == Tool.SELECT || t == Tool.DUPLICATE || t == Tool.TRANSFORM || t == Tool.ERASE || t == Tool.MEASURE) return false
+        val w = toW(o)
+        return p.pick(w.x, w.y) != null
+    }
+
+    /** Un toucher simple : ce que fait l'outil actif. */
+    fun singleTap(o: Offset) {
+        val tool = toolNow
+        val w = toW(o)
+        if (pickNow && tool in PICKABLE) {
+            if (tool == Tool.PEG && p.pegMode == 1) p.toggleTouch(p.axeSelAt(w.x, w.y, scale / pxU()))
+            else p.toggleTouch(p.pick(w.x, w.y, only = tool))
+            return
+        }
+        when (tool) {
+            Tool.SELECT, Tool.DUPLICATE, Tool.TRANSFORM -> p.toggleTouch(p.pick(w.x, w.y))
+            Tool.MEASURE -> if (p.measureMode == 1) p.reglePose(w.x, w.y, (14f * dens / scale).coerceIn(0.1f, 0.3f))?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
+                else p.measureTap(w.x, w.y)
+            Tool.COLUMN -> p.addColumn(w.x, w.y)
+            Tool.DECO -> p.addDeco(w.x, w.y)?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show() }
+            Tool.TEXT -> p.textTap(w.x, w.y)
+            Tool.DRAW -> p.drawTap(w.x, w.y)?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
+            Tool.TRIM -> Toast.makeText(ctx, p.trimTap(w.x, w.y), Toast.LENGTH_SHORT).show()
+            Tool.PEG -> if (p.pegMode == 1) {
+                p.axeTap(w.x, w.y, maxOf(0.3f, (26f * dens) / scale), scale / (minOf(vs.width, vs.height).coerceAtLeast(1) / 900f))
+                    ?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
+            } else p.pegTap(w.x, w.y, maxOf(0.3f, (26f * dens) / scale))
+            Tool.DOOR -> if (!p.addOpening(w.x, w.y, OType.DOOR)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
+            Tool.WINDOW -> when (p.winPose) {
+                1 -> Toast.makeText(ctx, p.addCornerWindow(w.x, w.y), Toast.LENGTH_SHORT).show()
+                2 -> p.addDeco(w.x, w.y, DecoType.ROOF_WIN)?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show() }
+                else -> if (!p.addOpening(w.x, w.y, OType.WINDOW)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
+            }
+            Tool.STAIR -> p.addStair(w.x, w.y, false)
+            Tool.ENTRY -> p.addStair(w.x, w.y, true)
+            else -> p.erase(w.x, w.y)
+        }
+    }
+
+    /** Double toucher sur un élément : son outil devient l'outil actif et l'élément est choisi, sans repasser par la barre d'outils. */
+    fun doubleTap(o: Offset) {
+        val w = toW(o)
+        val hit = p.pick(w.x, w.y) ?: p.axeSelAt(w.x, w.y, scale / pxU()) ?: return
+        val t = p.toolFor(hit) ?: return
+        p.selectForTool(hit)
+        pickToolNow(t)
+    }
+    val singleNow by rememberUpdatedState<(Offset) -> Unit>({ o -> singleTap(o) })
+    val doubleNow by rememberUpdatedState<(Offset) -> Unit>({ o -> doubleTap(o) })
+    val pillNow by rememberUpdatedState<(Offset) -> RegleDlg?>({ o -> regleHit(o) })
+    val activeNow by rememberUpdatedState<() -> Boolean>({ tapActive() })
+    val delayNow by rememberUpdatedState<(Offset) -> Boolean>({ o -> wantsDelay(o) })
 
     Box(Modifier.fillMaxSize()) {
         Canvas(
@@ -2131,6 +2300,42 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                     } while (ev.changes.any { it.pressed })
                 }
             }
+            // touchers : l'observateur voit tout sans rien prendre aux autres gestes ; il reconnaît le double toucher
+            .pointerInput(Unit) {
+                val slop = viewConfiguration.touchSlop
+                val near = 44.dp.toPx()
+                coroutineScope {
+                    var pending: Job? = null
+                    val dt = DoubleTouch()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        var clean = true
+                        var upAt = down.uptimeMillis
+                        do {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            if (ev.changes.size >= 2) clean = false
+                            val ch = ev.changes.firstOrNull { it.id == down.id }
+                            if (ch == null) clean = false
+                            else {
+                                if ((ch.position - down.position).getDistance() > slop) clean = false
+                                if (!ch.pressed) upAt = ch.uptimeMillis
+                            }
+                        } while (ev.changes.any { it.pressed })
+                        if (!clean || upAt - down.uptimeMillis > 450L) { dt.reset(); return@awaitEachGesture }
+                        val pos = down.position
+                        if (dt.tap(upAt, pos.x, pos.y, near) && !p.gestureBusy()) {
+                            pending?.cancel(); pending = null
+                            doubleNow(pos)
+                            return@awaitEachGesture
+                        }
+                        val pill = pillNow(pos)
+                        if (pill != null) { p.regleDialog = pill; dt.reset(); return@awaitEachGesture }
+                        if (!activeNow()) return@awaitEachGesture
+                        if (delayNow(pos)) pending = launch { delay(300L); singleNow(pos) }
+                        else singleNow(pos)
+                    }
+                }
+            }
             .pointerInput(tool, forme, pickMode) {
                 val selecting = pickMode && tool in PICKABLE
                 when {
@@ -2139,11 +2344,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                         off = centroid - (centroid - off) * (ns / scale) + pan
                         scale = ns
                     }
-                    selecting -> detectTapGestures { o ->
-                        val w = toW(o)
-                        if (tool == Tool.PEG && p.pegMode == 1) p.toggleSel(p.axeSelAt(w.x, w.y, scale / (minOf(vs.width, vs.height).coerceAtLeast(1) / 900f)))
-                        else p.toggleSel(p.pick(w.x, w.y, only = tool))
-                    }
+                    selecting -> { }       // les touchers sont traités par l'observateur ci-dessus (double toucher compris)
                     tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE || tool == Tool.BEAM || tool == Tool.RAIL -> detectDragGestures(
                         onDragStart = { o ->
                             val w = toW(o); val (x, y) = p.snap(w.x, w.y)
@@ -2205,31 +2406,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                         onDragEnd = { if (moving) p.moveFinish(); moving = false },
                         onDragCancel = { if (moving) p.moveFinish(); moving = false }
                     )
-                    else -> detectTapGestures { o ->
-                        val w = toW(o)
-                        when (tool) {
-                            Tool.SELECT, Tool.DUPLICATE, Tool.TRANSFORM -> p.toggleSel(p.pick(w.x, w.y))
-                            Tool.MEASURE -> p.measureTap(w.x, w.y)
-                            Tool.COLUMN -> p.addColumn(w.x, w.y)
-                            Tool.DECO -> p.addDeco(w.x, w.y)?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show() }
-                            Tool.TEXT -> p.textTap(w.x, w.y)
-                            Tool.DRAW -> p.drawTap(w.x, w.y)?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
-                            Tool.TRIM -> Toast.makeText(ctx, p.trimTap(w.x, w.y), Toast.LENGTH_SHORT).show()
-                            Tool.PEG -> if (p.pegMode == 1) {
-                                p.axeTap(w.x, w.y, maxOf(0.3f, 26.dp.toPx() / scale), scale / (minOf(vs.width, vs.height).coerceAtLeast(1) / 900f))
-                                    ?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
-                            } else p.pegTap(w.x, w.y, maxOf(0.3f, 26.dp.toPx() / scale))
-                            Tool.DOOR -> if (!p.addOpening(w.x, w.y, OType.DOOR)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
-                            Tool.WINDOW -> when (p.winPose) {
-                                1 -> Toast.makeText(ctx, p.addCornerWindow(w.x, w.y), Toast.LENGTH_SHORT).show()
-                                2 -> p.addDeco(w.x, w.y, DecoType.ROOF_WIN)?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show() }
-                                else -> if (!p.addOpening(w.x, w.y, OType.WINDOW)) Toast.makeText(ctx, "Touchez un mur", Toast.LENGTH_SHORT).show()
-                            }
-                            Tool.STAIR -> p.addStair(w.x, w.y, false)
-                            Tool.ENTRY -> p.addStair(w.x, w.y, true)
-                            else -> p.erase(w.x, w.y)
-                        }
-                    }
+                    else -> { }
                 }
             }
         ) {
@@ -2301,7 +2478,8 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                 val live = if (forme == Forme.LINE && tool == Tool.WALL) {
                     val a = draftPts[0]; val b = draftPts[1]
                     val ang = ((Math.toDegrees(atan2((b.second - a.second).toDouble(), (b.first - a.first).toDouble())) + 360.0) % 360.0).roundToInt()
-                    "Long. " + fmtM(hypot(bw, bh), p.mmOn) + " · Angle %d° · Ép. %d cm".format(ang, th) + (if (square) " · 90° ✔" else "")
+                    if (p.cotesAuto) "Long. " + fmtM(hypot(bw, bh), p.mmOn) + " · Angle %d° · Ép. %d cm".format(ang, th) + (if (square) " · 90° ✔" else "")
+                    else "Long. " + fmtM(hypot(bw, bh), p.mmOn)
                 } else if (tool == Tool.BEAM || tool == Tool.RAIL) {
                     if (forme == Forme.LINE) "Long. " + fmtM(hypot(bw, bh), p.mmOn) else "%.2f × %.2f m".format(bw, bh)
                 } else if (tool == Tool.SLAB || tool == Tool.SURFACE) {

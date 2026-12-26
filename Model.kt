@@ -15,7 +15,7 @@ enum class OShape(val label: String) { RECT("Rectangulaire"), ARCH("Cintrée (vo
 enum class Tool(val label: String) {
     SELECT("Sélection"), MOVE("Déplacer"), PAN("Vue"), WALL("Mur"), SLAB("Dalle"), SURFACE("Gazon/Tapis"),
     COLUMN("Poteau"), DOOR("Porte"), WINDOW("Fenêtre"), STAIR("Escalier"), ENTRY("Marches"), DECO("Déco"), ERASE("Gomme"),
-    DUPLICATE("Dupliquer"), MEASURE("Mètre"), TEXT("Texte"), PEG("Piquet"), TRANSFORM("Transformer"),
+    DUPLICATE("Dupliquer"), MEASURE("Règle"), TEXT("Texte"), PEG("Piquet"), TRANSFORM("Transformer"),
     DRAW("Dessin"), TRIM("Ajuster"), BEAM("Poutre"), RAIL("Garde-corps")
 }
 
@@ -484,10 +484,48 @@ fun levelName(k: Int): String = when {
 /** Trait de cote affiché sur le plan par l'outil Mètre. */
 class MLine(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val label: String)
 
+/**
+ * Règle posée sur le plan : une mesure entre deux points, qui reste affichée et que l'on règle en touchant sa valeur.
+ * off = écart de la ligne de cote par rapport aux deux points (m, avec son signe : 0 = la ligne passe sur la mesure).
+ */
+data class Regle(val id: Long, val x1: Float, val y1: Float, val x2: Float, val y2: Float, val lv: Int = 0, val off: Float = 0f) {
+    val len: Float get() = hypot(x2 - x1, y2 - y1)
+}
+
+/**
+ * Fenêtre « Régler la dimension » ouverte. kind : 0 = règle posée (id de la règle), 1 = règle d'un mur choisi (id du mur),
+ * 2 = mesure affichée par l'outil Règle (les deux points sont gardés tels qu'ils étaient au toucher).
+ */
+class RegleDlg(val kind: Int, val id: Long, val x1: Float, val y1: Float, val x2: Float, val y2: Float) {
+    val openedAt: Long = System.currentTimeMillis()
+}
+
+/** Une mesure dont on peut toucher la valeur : la fenêtre à ouvrir et le centre de sa pastille sur le plan (en m). */
+class RegleCible(val dlg: RegleDlg, val cx: Float, val cy: Float)
+
+/**
+ * Reconnaît le double toucher : deux touchers propres, rapprochés dans le temps (at, en ms) et dans l'espace (near, en pixels).
+ * tap() renvoie vrai pour le second toucher ; un double toucher ne peut pas en suivre un autre tout de suite (il faut deux nouveaux touchers).
+ */
+class DoubleTouch(private val delaiMs: Long = 320L) {
+    private var lastAt = -1L
+    private var lastX = 0f
+    private var lastY = 0f
+    fun tap(at: Long, x: Float, y: Float, near: Float): Boolean {
+        val dbl = lastAt >= 0L && at - lastAt <= delaiMs && hypot(x - lastX, y - lastY) <= near
+        if (dbl) lastAt = -1L else { lastAt = at; lastX = x; lastY = y }
+        return dbl
+    }
+    fun reset() { lastAt = -1L }
+}
+
+/** Outils dont un toucher ne fait rien tout seul : le doigt qui glisse trace (murs, dalles, poutres…). */
+val OUTILS_AU_GLISSE = setOf(Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.BEAM, Tool.RAIL)
+
 /** Zone centrale d'un nœud où se rejoignent plusieurs murs (3 ou plus) : à remplir pour que la jonction soit pleine. */
 class NodeCap(val lv: Int, val pts: List<Pair<Float, Float>>, val top: Float, val wall: Wall)
 
-private class Snap(val walls: List<Wall>, val openings: List<Opening>, val columns: List<Poteau>, val slabs: List<Slab>, val decos: List<Deco>, val stairs: List<Stair>, val texts: List<Texte> = emptyList(), val pegs: List<Piquet> = emptyList(), val axes: List<Axe> = emptyList(), val drawings: List<Dessin> = emptyList(), val barres: List<Barre> = emptyList())
+private class Snap(val walls: List<Wall>, val openings: List<Opening>, val columns: List<Poteau>, val slabs: List<Slab>, val decos: List<Deco>, val stairs: List<Stair>, val texts: List<Texte> = emptyList(), val pegs: List<Piquet> = emptyList(), val axes: List<Axe> = emptyList(), val drawings: List<Dessin> = emptyList(), val barres: List<Barre> = emptyList(), val regles: List<Regle> = emptyList())
 
 class Project {
     val walls = mutableStateListOf<Wall>()
@@ -587,6 +625,19 @@ class Project {
     var measureMode by mutableStateOf(0)
     private var measurePt: Pair<Float, Float>? = null
 
+    // ---- règles posées (mesures que l'on règle en touchant leur valeur) et cotes sur les murs
+    val regles = mutableStateListOf<Regle>()
+    /** Premier point d'une règle en cours de pose, en attente du point d'arrivée. */
+    var reglePending by mutableStateOf<Pair<Float, Float>?>(null)
+    /** Fenêtre « Régler la dimension » ouverte (null = fermée). */
+    var regleDialog by mutableStateOf<RegleDlg?>(null)
+    /** En réglant une dimension : tout ce qui est au-delà suit (le bâtiment s'étire). */
+    var regleFollow by mutableStateOf(true)
+    /** Mur dont on a touché la règle (elle ne s'affiche que pour le mur choisi du bout du doigt). */
+    var regleSur by mutableStateOf(0L)
+    /** Cotes, angles et marques d'angle droit qui s'affichent tout seuls sur les murs : coupés par défaut, les mesures se prennent avec la règle. */
+    var cotesAuto by mutableStateOf(false)
+
     /** Ajoute / retire un élément de la sélection (null = tout désélectionner). */
     fun toggleSel(s: Sel?) {
         multi = when {
@@ -648,7 +699,7 @@ class Project {
     private val future = ArrayDeque<Snap>()
     val canRedo: Boolean get() = future.isNotEmpty()
 
-    private fun current() = Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList(), decos.toList(), stairs.toList(), texts.toList(), pegs.toList(), axes.toList(), drawings.toList(), barres.toList())
+    private fun current() = Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList(), decos.toList(), stairs.toList(), texts.toList(), pegs.toList(), axes.toList(), drawings.toList(), barres.toList(), regles.toList())
 
     private var noSnap = false      // vrai pendant une opération qui doit ne laisser qu'un seul « Retour »
 
@@ -671,6 +722,7 @@ class Project {
         axes.clear(); axes.addAll(s.axes)
         drawings.clear(); drawings.addAll(s.drawings)
         barres.clear(); barres.addAll(s.barres)
+        regles.clear(); regles.addAll(s.regles)
         sel = null
     }
 
@@ -697,6 +749,7 @@ class Project {
         list.forEachIndexed { i, w -> val id = nextId++; ids.add(id); if (i == 0) first = id; walls.add(w.copy(id = id, lv = level)) }
         healJunctions(ids, 0.05f)
         sel = if (list.size == 1) Sel.W(first) else null
+        regleSur = 0L
     }
     fun addSlab(pts: List<Pair<Float, Float>>) { snapshot(); val id = nextId++; slabs.add(tplSlab.copy(id = id, pts = pts, lv = level)); sel = Sel.S(id) }
     fun addColumn(x: Float, y: Float) {
@@ -1445,6 +1498,7 @@ class Project {
         for (i in drawings.indices) { val d = drawings[i]; drawings[i] = d.copy(pts = d.pts.map { q -> mx(q.first, q.second) to my(q.first, q.second) }) }
         for (i in barres.indices) { val b = barres[i]; barres[i] = b.copy(ax = mx(b.ax, b.ay), ay = my(b.ax, b.ay), bx = mx(b.bx, b.by), by = my(b.bx, b.by)) }
         for (i in slabs.indices) { val sl = slabs[i]; slabs[i] = sl.copy(pts = sl.pts.map { q -> mx(q.first, q.second) to my(q.first, q.second) }) }
+        for (i in regles.indices) { val r = regles[i]; regles[i] = r.copy(x1 = mx(r.x1, r.y1), y1 = my(r.x1, r.y1), x2 = mx(r.x2, r.y2), y2 = my(r.x2, r.y2)) }
         for (i in axes.indices) { val a = axes[i]; axes[i] = a.copy(x1 = mx(a.x1, a.y1), y1 = my(a.x1, a.y1), x2 = mx(a.x2, a.y2), y2 = my(a.x2, a.y2)) }
         for (i in pegs.indices) {
             val g = pegs[i]
@@ -2476,6 +2530,16 @@ class Project {
             xa2.put(o)
         }
         root.put("axes", xa2)
+        val rga = JSONArray()
+        for (r in regles) {
+            val o = JSONObject()
+            o.put("id", r.id); o.put("x1", r.x1.toDouble()); o.put("y1", r.y1.toDouble()); o.put("x2", r.x2.toDouble()); o.put("y2", r.y2.toDouble())
+            o.put("off", r.off.toDouble())
+            if (r.lv != 0) o.put("lv", r.lv)
+            rga.put(o)
+        }
+        root.put("regles", rga)
+        root.put("cotesAuto", cotesAuto); root.put("regleFollow", regleFollow)
         root.put("axeNames", axeNames); root.put("axeDims", axeDims); root.put("axeFollow", axeFollow)
         root.put("pegLines", pegLines); root.put("pegDiag", pegDiag); root.put("pegOuter", pegOuter)
         root.put("gridStep", gridStep.toDouble()); root.put("snapStep", snapStep.toDouble()); root.put("snapEnds", snapEnds)
@@ -2492,7 +2556,7 @@ class Project {
 
     fun fromJson(txt: String) {
         val root = JSONObject(txt)
-        walls.clear(); openings.clear(); columns.clear(); slabs.clear(); decos.clear(); stairs.clear(); texts.clear(); pegs.clear(); axes.clear(); drawings.clear(); barres.clear(); drawPts = emptyList(); drawTip = null; trimFirst = null; axePending = null; pegMode = 0; history.clear(); future.clear(); multi = emptyList()
+        walls.clear(); openings.clear(); columns.clear(); slabs.clear(); decos.clear(); stairs.clear(); texts.clear(); pegs.clear(); axes.clear(); regles.clear(); drawings.clear(); barres.clear(); drawPts = emptyList(); drawTip = null; trimFirst = null; axePending = null; pegMode = 0; history.clear(); future.clear(); multi = emptyList()
         var maxId = 0L
         root.optJSONArray("walls")?.let { a ->
             for (i in 0 until a.length()) {
@@ -2626,6 +2690,14 @@ class Project {
                 maxId = max(maxId, o.getLong("id"))
             }
         }
+        root.optJSONArray("regles")?.let { a ->
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                regles.add(Regle(o.getLong("id"), o.fl("x1", 0f), o.fl("y1", 0f), o.fl("x2", 0f), o.fl("y2", 0f), o.optInt("lv", 0), o.fl("off", 0f)))
+                maxId = max(maxId, o.getLong("id"))
+            }
+        }
+        cotesAuto = root.optBoolean("cotesAuto", false); regleFollow = root.optBoolean("regleFollow", true)
         axeNames = root.optInt("axeNames", 0).coerceIn(0, 2); axeDims = root.optBoolean("axeDims", true); axeFollow = root.optBoolean("axeFollow", true)
         pegLines = root.optBoolean("pegLines", true); pegDiag = root.optBoolean("pegDiag", true); pegOuter = root.optBoolean("pegOuter", false)
         gridStep = root.fl("gridStep", 1f).coerceIn(0f, 10f); snapStep = root.fl("snapStep", 0.1f).coerceIn(0f, 10f)
@@ -2644,7 +2716,7 @@ class Project {
         if (used.isNotEmpty()) { lvMin = min(lvMin, used.min()); lvMax = max(lvMax, used.max()) }
         lvMin = lvMin.coerceIn(-3, 0); lvMax = lvMax.coerceIn(0, 9)
         level = root.optInt("level", 0).coerceIn(lvMin, lvMax)
-        viewTo = 99; measures = emptyList(); measureInfo = ""; measurePt = null
+        viewTo = 99; measures = emptyList(); measureInfo = ""; measurePt = null; reglePending = null; regleDialog = null; regleSur = 0L
         healJunctions()
     }
 
@@ -3616,7 +3688,7 @@ class Project {
     }
 
     // ---------------------------------------------------------------- mètre
-    fun clearMeasures() { measures = emptyList(); measureInfo = ""; measurePt = null }
+    fun clearMeasures() { measures = emptyList(); measureInfo = ""; measurePt = null; reglePending = null }
 
     private fun wallQuad(w: Wall): FloatArray {
         val en = ends(w)
@@ -3726,6 +3798,195 @@ class Project {
             else "Longueur ${f} m (pièce ouverte dans l'autre sens)".format(ln)
     }
 
+    // ---------------------------------------------------------------- règles : mesures posées sur le plan, que l'on règle en touchant leur valeur
+    /** Géométrie d'affichage d'une règle : [ax, ay, bx, by] = ligne de cote (décalée de off), [mx, my] = son milieu (pastille), [nx, ny] = sens du décalage. */
+    fun regleGeo(x1: Float, y1: Float, x2: Float, y2: Float, off: Float): FloatArray {
+        val l = hypot(x2 - x1, y2 - y1).coerceAtLeast(1e-4f)
+        val nx = -(y2 - y1) / l; val ny = (x2 - x1) / l
+        val ax = x1 + nx * off; val ay = y1 + ny * off; val bx = x2 + nx * off; val by = y2 + ny * off
+        return floatArrayOf(ax, ay, bx, by, (ax + bx) / 2, (ay + by) / 2, nx, ny)
+    }
+
+    /** +1 ou -1 : le côté de la mesure qui s'éloigne du centre du plan (la ligne de cote se pose de ce côté, hors du bâtiment). */
+    private fun sideAwayFromCentre(x1: Float, y1: Float, x2: Float, y2: Float): Int {
+        val b = bounds()
+        val l = hypot(x2 - x1, y2 - y1).coerceAtLeast(1e-4f)
+        val nx = -(y2 - y1) / l; val ny = (x2 - x1) / l
+        val mx = (x1 + x2) / 2; val my = (y1 + y2) / 2
+        return if ((mx - (b[0] + b[2]) / 2) * nx + (my - (b[1] + b[3]) / 2) * ny >= 0f) 1 else -1
+    }
+
+    /** Écart de la ligne de cote d'un mur choisi : côté extérieur du bâtiment, à 40 cm de la face du mur. */
+    fun wallRegleOff(w: Wall): Float {
+        val s = outsideSide(w)
+        val side = if (s != 0) s else sideAwayFromCentre(w.ax, w.ay, w.bx, w.by)
+        return side * (w.t / 2 + 0.4f)
+    }
+
+    /** Une règle posée à l'intérieur d'une pièce suit la mesure ; ailleurs (le long d'un mur, hors du bâtiment) sa ligne de cote se pose en dehors. */
+    private fun regleOffDefaut(x1: Float, y1: Float, x2: Float, y2: Float): Float {
+        val mx = (x1 + x2) / 2; val my = (y1 + y2) / 2
+        val surMur = walls.any { it.lv == level && segDist(mx, my, it.ax, it.ay, it.bx, it.by) <= it.t / 2 + 0.03f }
+        val ferme = rayToWall(mx, my, -1f, 0f) != null && rayToWall(mx, my, 1f, 0f) != null &&
+            rayToWall(mx, my, 0f, -1f) != null && rayToWall(mx, my, 0f, 1f) != null
+        return if (!surMur && ferme) 0f else sideAwayFromCentre(x1, y1, x2, y2) * 0.6f
+    }
+
+    /**
+     * Les mesures dont on peut toucher la valeur pour la régler : les règles posées du niveau, la règle du mur choisi (quand on l'a touché,
+     * et si les cotes automatiques sont coupées) et, avec l'outil Règle, les mesures qu'il affiche.
+     */
+    fun regleCibles(avecMesures: Boolean): List<RegleCible> {
+        val res = ArrayList<RegleCible>()
+        for (r in regles) {
+            if (r.lv != level) continue
+            val g = regleGeo(r.x1, r.y1, r.x2, r.y2, r.off)
+            res.add(RegleCible(RegleDlg(0, r.id, r.x1, r.y1, r.x2, r.y2), g[4], g[5]))
+        }
+        if (!cotesAuto) {
+            val one = multi.singleOrNull() as? Sel.W
+            val w = if (one != null && one.id == regleSur) walls.firstOrNull { it.id == one.id && it.lv == level } else null
+            if (w != null && w.len >= 0.05f) {
+                val g = regleGeo(w.ax, w.ay, w.bx, w.by, wallRegleOff(w))
+                res.add(RegleCible(RegleDlg(1, w.id, w.ax, w.ay, w.bx, w.by), g[4], g[5]))
+            }
+        }
+        if (avecMesures) {
+            val fr = if (measures.size >= 2) 0.28f else 0.5f
+            for (m in measures) {
+                if (m.label.isEmpty() || hypot(m.x2 - m.x1, m.y2 - m.y1) < 0.05f) continue
+                res.add(RegleCible(RegleDlg(2, 0L, m.x1, m.y1, m.x2, m.y2), m.x1 + (m.x2 - m.x1) * fr, m.y1 + (m.y2 - m.y1) * fr))
+            }
+        }
+        return res
+    }
+
+    /** Les deux points et l'écart de la mesure d'une fenêtre (une règle posée est relue à jour) : [x1, y1, x2, y2, off], ou null si elle n'existe plus. */
+    fun regleDe(d: RegleDlg): FloatArray? =
+        if (d.kind == 0) regles.firstOrNull { it.id == d.id }?.let { floatArrayOf(it.x1, it.y1, it.x2, it.y2, it.off) }
+        else floatArrayOf(d.x1, d.y1, d.x2, d.y2, 0f)
+
+    /** Accroche un point de règle : coins et bouts des murs, poteaux ; sinon le pas d'accrochage habituel. tol en mètres. */
+    fun regleSnap(x: Float, y: Float, tol: Float): Pair<Float, Float> {
+        var best: Pair<Float, Float>? = null
+        var bd = tol
+        fun test(px: Float, py: Float) { val d = hypot(x - px, y - py); if (d < bd) { bd = d; best = px to py } }
+        for (w in walls) {
+            if (w.lv != level) continue
+            test(w.ax, w.ay); test(w.bx, w.by)
+            val q = wallQuad(w)
+            for (i in 0 until 4) test(q[2 * i], q[2 * i + 1])
+        }
+        for (c in columns) {
+            if (c.lv != level) continue
+            test(c.x, c.y)
+            test(c.x - c.size / 2, c.y - c.depth / 2); test(c.x + c.size / 2, c.y - c.depth / 2)
+            test(c.x + c.size / 2, c.y + c.depth / 2); test(c.x - c.size / 2, c.y + c.depth / 2)
+        }
+        return best ?: snap(x, y)
+    }
+
+    /** Outil Règle, mode « poser » : un premier toucher pose le départ, le second l'arrivée ; la règle reste sur le plan. Renvoie un message si rien n'est posé. */
+    fun reglePose(x: Float, y: Float, tol: Float): String? {
+        val (px, py) = regleSnap(x, y, tol)
+        val a = reglePending
+        if (a == null) {
+            reglePending = px to py
+            measureInfo = "Point de départ posé : touchez le point d'arrivée"
+            return null
+        }
+        val d = hypot(px - a.first, py - a.second)
+        if (d < 0.05f) return "Les deux points sont trop proches : touchez un autre endroit"
+        snapshot()
+        val id = nextId++
+        regles.add(Regle(id, a.first, a.second, px, py, level, regleOffDefaut(a.first, a.second, px, py)))
+        reglePending = null
+        val f = if (mmOn) "%.3f" else "%.2f"
+        measureInfo = "Règle ${f} m  ·  horizontale ${f} m  ·  verticale ${f} m  ·  touchez la mesure pour la régler".format(d, abs(px - a.first), abs(py - a.second))
+        return null
+    }
+
+    /** Place la ligne de cote d'une règle : sur la mesure (0) ou d'un côté (+) ou de l'autre (-). */
+    fun regleOff(id: Long, off: Float) {
+        val i = regles.indexOfFirst { it.id == id }
+        if (i < 0 || abs(regles[i].off - off) < 1e-4f) return
+        snapshot(); regles[i] = regles[i].copy(off = off)
+    }
+
+    fun deleteRegle(id: Long) {
+        if (regles.none { it.id == id }) return
+        snapshot(); regles.removeAll { it.id == id }
+    }
+
+    /** Retire les règles du niveau affiché. Renvoie leur nombre. */
+    fun clearRegles(): Int {
+        val n = regles.count { it.lv == level }
+        if (n == 0) return 0
+        snapshot(); regles.removeAll { it.lv == level }
+        return n
+    }
+
+    /**
+     * Règle la dimension d'une règle ou d'une mesure : la partie du plan située au-delà de l'un des deux bouts glisse pour que la mesure vaille value.
+     * keepStart : le point de départ reste en place (c'est le côté de l'arrivée qui bouge) ; sinon c'est l'inverse.
+     * follow : tout ce qui est au-delà suit ; sinon seuls les murs posés exactement sur le bout qui bouge le suivent (le reste s'étire).
+     */
+    fun applyRegle(d: RegleDlg, value: Float, keepStart: Boolean, follow: Boolean): String {
+        val g = regleDe(d) ?: return "Cette règle n'existe plus"
+        val x1 = g[0]; val y1 = g[1]; val x2 = g[2]; val y2 = g[3]
+        val len = hypot(x2 - x1, y2 - y1)
+        if (len < 0.05f) return "Cette mesure est trop courte pour être réglée"
+        if (value < 0.1f || value > 500f) return "Dimension impossible : choisissez une autre mesure"
+        val delta = value - len
+        if (abs(delta) < 0.0005f) return "La dimension ne change pas"
+        val ux = (x2 - x1) / len; val uy = (y2 - y1) / len
+        regleFollow = follow
+        snapshot()
+        if (keepStart) stretchAlong(ux, uy, ux * x2 + uy * y2, delta, !follow)
+        else stretchAlong(-ux, -uy, -(ux * x1 + uy * y1), delta, !follow)
+        measures = emptyList(); measureInfo = ""
+        return if (follow) "Dimension réglée à ${fmtM(value, mmOn)}. Les murs et tout ce qui est au-delà ont suivi."
+        else "Dimension réglée à ${fmtM(value, mmOn)}. Seuls les murs posés sur cette ligne ont suivi."
+    }
+
+    /** Après un toucher qui choisit : la règle du mur ne s'affiche que si l'on a soi-même touché ce mur (jamais juste après l'avoir tracé). */
+    fun noteTap() { regleSur = (multi.singleOrNull() as? Sel.W)?.id ?: 0L }
+
+    /**
+     * Un toucher qui choisit : ajoute ou retire l'élément touché. Si c'est le mur déjà choisi (par exemple celui qu'on vient de tracer) dont la règle
+     * n'est pas encore affichée, le toucher affiche sa règle au lieu de le retirer ; un second toucher le retire.
+     */
+    fun toggleTouch(s: Sel?) {
+        if (s is Sel.W && !cotesAuto && multi.singleOrNull() == s && regleSur != s.id) { regleSur = s.id; return }
+        toggleSel(s); noteTap()
+    }
+
+    /** Vrai tant qu'un geste en plusieurs touchers est commencé (tracé, axe, ajustement, règle) : un double toucher ne doit pas le casser. */
+    fun gestureBusy(): Boolean = drawPts.isNotEmpty() || axePending != null || trimFirst != null || reglePending != null || measurePt != null
+
+    /** L'outil qui correspond à un élément : le toucher deux fois dessus choisit cet outil. */
+    fun toolFor(s: Sel): Tool? = when (s) {
+        is Sel.W -> Tool.WALL
+        is Sel.O -> if (openings.firstOrNull { it.id == s.id }?.type == OType.DOOR) Tool.DOOR else Tool.WINDOW
+        is Sel.C -> Tool.COLUMN
+        is Sel.S -> slabs.firstOrNull { it.id == s.id }?.let { if (it.name != "Dalle") Tool.SURFACE else Tool.SLAB }
+        is Sel.D -> Tool.DECO
+        is Sel.T -> if (stairs.firstOrNull { it.id == s.id }?.kind?.entry == true) Tool.ENTRY else Tool.STAIR
+        is Sel.L -> Tool.TEXT
+        is Sel.P -> Tool.PEG
+        is Sel.X -> Tool.PEG
+        is Sel.G -> Tool.DRAW
+        is Sel.B -> if (barres.firstOrNull { it.id == s.id }?.kind == BarKind.GARDE_CORPS) Tool.RAIL else Tool.BEAM
+    }
+
+    /** Choisit seul cet élément et règle ce qu'il faut pour que son outil le montre (piquet ou axe, genre de dalle, règle du mur). */
+    fun selectForTool(s: Sel) {
+        multi = listOf(s)
+        regleSur = if (s is Sel.W) s.id else 0L
+        if (s is Sel.X) pegMode = 1 else if (s is Sel.P) pegMode = 0
+        if (s is Sel.S) slabs.firstOrNull { it.id == s.id }?.let { if (it.name == "Dalle") setSlabSub(it.sub) }
+    }
+
     /** minX, minY, maxX, maxY en mètres (plan). */
     fun bounds(): FloatArray {
         val xs = ArrayList<Float>(); val ys = ArrayList<Float>()
@@ -3742,6 +4003,10 @@ class Project {
         }
         for (d in drawings) for (q in dessinPts(d)) { xs.add(q.first); ys.add(q.second) }
         for (b in barres) { xs.add(b.ax); xs.add(b.bx); ys.add(b.ay); ys.add(b.by) }
+        for (r in regles) {
+            val g = regleGeo(r.x1, r.y1, r.x2, r.y2, r.off)
+            xs.add(r.x1); xs.add(r.x2); ys.add(r.y1); ys.add(r.y2); xs.add(g[0]); xs.add(g[2]); ys.add(g[1]); ys.add(g[3])
+        }
         if (xs.isEmpty() && axes.isEmpty()) return floatArrayOf(0f, 0f, 10f, 8f)
         if (axes.isNotEmpty()) {
             // les bulles et les cotes des axes se posent autour du bâtiment : on leur garde de la place
