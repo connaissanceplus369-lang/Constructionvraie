@@ -88,6 +88,47 @@ object Export {
         return true
     }
 
+    /** Date du jour, écrite dans le cartouche : « 26/12/2026 ». */
+    fun dateDuJour(): String = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.FRANCE).format(java.util.Date())
+
+    /** Aperçu d'une feuille du dossier (numéro à partir de 0), à l'écran. */
+    fun dossierBitmap(p: Project, nom: String, o: DossierOpt, index: Int, largeur: Int = 1400): Bitmap? {
+        val fs = Dossier.feuilles(p, nom, o)
+        if (index !in fs.indices) return null
+        val (pw, ph) = Dossier.taille(o.papier)
+        val k = largeur.toFloat() / pw
+        val b = Bitmap.createBitmap(largeur, (ph * k).toInt(), Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        c.scale(k, k)
+        fs[index].trace(c, index + 1, fs.size)
+        return b
+    }
+
+    /** Dossier du plan : une feuille par niveau à l'échelle, tableaux, cartouche. PDF en A4 ou A3 dans Téléchargements/ConceptionDePlan/<projet>. */
+    fun saveDossier(ctx: Context, p: Project, nom: String, o: DossierOpt, folder: String): Boolean {
+        val (pw, ph) = Dossier.taille(o.papier)
+        val fs = Dossier.feuilles(p, nom, o)
+        if (fs.isEmpty()) return false
+        val doc = PdfDocument()
+        try {
+            fs.forEachIndexed { i, f ->
+                val pg = doc.startPage(PdfDocument.PageInfo.Builder(pw, ph, i + 1).create())
+                f.trace(pg.canvas, i + 1, fs.size)
+                doc.finishPage(pg)
+            }
+            val v = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "${folder}_dossier_${System.currentTimeMillis()}.pdf")
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ConceptionDePlan/" + folder)
+            }
+            val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: return false
+            ctx.contentResolver.openOutputStream(uri)?.use { doc.writeTo(it) }
+            return true
+        } finally {
+            doc.close()
+        }
+    }
+
     /** Copie de sauvegarde du plan (fichier .json) dans Téléchargements/ConceptionDePlan/<projet>. */
     fun saveJson(ctx: Context, p: Project, folder: String): Boolean {
         val v = ContentValues().apply {

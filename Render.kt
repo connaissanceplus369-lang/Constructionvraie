@@ -100,6 +100,7 @@ object Render {
         val hi = paint(0xFF1E88E5.toInt(), Paint.Style.STROKE, 3.5f * u)
         val ap = paint(0xFF37474F.toInt()).apply { textSize = 22f * u; textAlign = Paint.Align.CENTER }
         val lvl = p.level
+        fun on(k: Calque) = p.calqueVisible(k)
         // niveau du dessous : en gris clair, comme un calque, pour s'y repérer
         if (lvl > p.lvMin) {
             val gp = paint(0x33607D8B)
@@ -113,7 +114,7 @@ object Render {
         }
         val slabTags = ArrayList<RectF>()                                   // étiquettes de dalles : les cotes de murs les contournent
         for (sl in p.slabs) {
-            if (sl.lv != lvl) continue
+            if (sl.lv != lvl || !on(Calque.DALLES)) continue
             if (sl.pts.size < 3) continue
             val path = Path().apply {
                 sl.pts.forEachIndexed { i, pt -> if (i == 0) moveTo(sx(pt.first), sy(pt.second)) else lineTo(sx(pt.first), sy(pt.second)) }
@@ -141,26 +142,26 @@ object Render {
             val slW = ap.measureText(slTxt) / 2f + 4f
             slabTags.add(RectF(sx(mx) - slW, sy(my) - 22f * u, sx(mx) + slW, sy(my) + 8f * u))
         }
-        drawDessins(c, p, lvl, u, s, sels, { v -> sx(v) }, { v -> sy(v) }, true)
+        if (on(Calque.DESSINS)) drawDessins(c, p, lvl, u, s, sels, { v -> sx(v) }, { v -> sy(v) }, true)
         for (wl in p.walls) {
-            if (wl.lv != lvl) continue
+            if (wl.lv != lvl || !on(Calque.MURS)) continue
             val q = quad(corners(p, wl))
             val fc = dark(wl.mat.base, 0.45f)
             c.drawPath(q, paint(fc))
             c.drawPath(q, paint(fc, Paint.Style.STROKE, 1.2f))   // referme les jointures entre murs voisins
         }
         // jonctions à plusieurs murs (T, croix) : la zone centrale est remplie
-        for (cp in p.nodeCaps(lvl)) {
+        if (on(Calque.MURS)) for (cp in p.nodeCaps(lvl)) {
             val fc = dark(cp.wall.mat.base, 0.45f)
             val cpath = capPath(cp.pts, ::sx, ::sy)
             c.drawPath(cpath, paint(fc)); c.drawPath(cpath, paint(fc, Paint.Style.STROKE, 1.2f))
         }
         for (wl in p.walls) {
-            if (wl.lv == lvl && Sel.W(wl.id) in sels) c.drawPath(quad(corners(p, wl)), hi)
+            if (wl.lv == lvl && on(Calque.MURS) && Sel.W(wl.id) in sels) c.drawPath(quad(corners(p, wl)), hi)
         }
         // poutres (au-dessus du plan de coupe : en tirets) et garde-corps (trait plein avec poteaux)
         for (b in p.barres) {
-            if (b.lv != lvl) continue
+            if (b.lv != lvl || !on(Calque.STRUCTURE)) continue
             val l = b.len; if (l < 0.01f) continue
             val ux = (b.bx - b.ax) / l; val uy = (b.by - b.ay) / l
             val hw = if (b.kind == BarKind.POUTRE) b.w / 2 else max(b.w, 0.12f) / 2
@@ -184,7 +185,7 @@ object Render {
         val darkP = paint(0xFF37474F.toInt(), Paint.Style.STROKE, 2f * u)
         for (o in p.openings) {
             val wl = p.walls.firstOrNull { it.id == o.wallId } ?: continue
-            if (wl.lv != lvl) continue
+            if (wl.lv != lvl || !on(Calque.OUVERTURES)) continue
             val l = wl.len.coerceAtLeast(1e-4f)
             val dx = (wl.bx - wl.ax) / l; val dy = (wl.by - wl.ay) / l
             val cx = wl.ax + (wl.bx - wl.ax) * o.t; val cy = wl.ay + (wl.by - wl.ay) * o.t
@@ -272,7 +273,7 @@ object Render {
             if (Sel.O(o.id) in sels) c.drawPath(quad(gap), hi)
         }
         for (st in p.stairs) {
-            if (st.lv != lvl) continue
+            if (st.lv != lvl || !on(Calque.ESCALIERS)) continue
             val g = stairGeo(st)
             val rr = Math.toRadians(st.rot.toDouble()); val cr = cos(rr).toFloat(); val sr = sin(rr).toFloat()
             fun wx(uu: Float, vv: Float) = st.x + uu * cr - vv * sr
@@ -333,7 +334,7 @@ object Render {
             }
         }
         for (col in p.columns) {
-            if (col.lv != lvl) continue
+            if (col.lv != lvl || !on(Calque.STRUCTURE)) continue
             val hx = col.size / 2; val hy = col.depth / 2
             val r = RectF(sx(col.x - hx), sy(col.y - hy), sx(col.x + hx), sy(col.y + hy))
             val fill = paint(dark(col.mat.base, 0.45f))
@@ -343,7 +344,7 @@ object Render {
             if (Sel.C(col.id) in sels) { if (col.round) c.drawOval(r, hi) else c.drawRect(r, hi) }
         }
         for (dc in p.decos) {
-            if (dc.lv != lvl) continue
+            if (dc.lv != lvl || !on(Calque.MOBILIER)) continue
             c.save()
             c.translate(sx(dc.x), sy(dc.y)); c.rotate(dc.rot)
             val rw = dc.w * s / 2; val rd = dc.d * s / 2
@@ -362,10 +363,10 @@ object Render {
             if (Sel.D(dc.id) in sels) c.drawRect(rect, hi)
             c.restore()
         }
-        drawDessins(c, p, lvl, u, s, sels, { v -> sx(v) }, { v -> sy(v) }, false)
+        if (on(Calque.DESSINS)) drawDessins(c, p, lvl, u, s, sels, { v -> sx(v) }, { v -> sy(v) }, false)
         // textes (écrits sur le plan) ; ceux réservés à la 3D n'apparaissent, en pâle, que pendant la modification
         for (tx in p.texts) {
-            if (tx.lv != lvl) continue
+            if (tx.lv != lvl || !on(Calque.TEXTES)) continue
             if (tx.show == 2 && !showHidden) continue
             if (tx.lead) drawLeader(c, tx, s, u, sx(tx.x), sy(tx.y), sx(tx.lx), sy(tx.ly), if (tx.show == 2) 90 else 255)
             c.save()
@@ -381,7 +382,7 @@ object Render {
         val angP = paint(0xFF2E7D32.toInt()).apply { textSize = 20f * u; textAlign = Paint.Align.CENTER }
         val peu = sels.count { it is Sel.W } <= 8
         // angles et marques d'angle droit : seulement avec les cotes automatiques (sinon on mesure avec la règle)
-        if (p.cotesAuto) for (j in p.joints()) {
+        if (p.cotesAuto && on(Calque.COTES)) for (j in p.joints()) {
             val px = sx(j.x); val py = sy(j.y)
             val k = max(0.3f * s, 16f * u)
             if (abs(j.angle - 90f) < 1f) {
@@ -480,12 +481,12 @@ object Render {
             val selW = sels.filterIsInstance<Sel.W>().map { it.id }.toSet()
             val skip = oppositeDupes(cand, selW)
             // de 1 à 8 murs choisis : chacun garde sa cote ; au-delà (un arc, tout le plan), elles se règlent comme les autres pour ne pas saturer le plan
-            if (p.cotesAuto) {
+            if (p.cotesAuto && on(Calque.COTES)) {
                 for (wl in cand.filter { it.id in selW }) label(wl, selW.size <= 8)
                 for (wl in cand.filter { it.id !in selW && it.id !in skip }.sortedByDescending { it.len }) label(wl, false)
             }
         }
-        for (d in draft) { c.drawPath(quad(corners(p, d)), paint(draftColor)); if (p.cotesAuto) label(d) }
+        for (d in draft) { c.drawPath(quad(corners(p, d)), paint(draftColor)); if (p.cotesAuto && on(Calque.COTES)) label(d) }
         // poignées aux deux bouts du mur choisi : on les attrape au doigt pour allonger ou raccourcir de chaque côté
         if (sels.size == 1) {
             val ss = sels[0]
@@ -500,7 +501,7 @@ object Render {
             }
         }
         // outil Mètre : traits de cote
-        if (p.measures.isNotEmpty()) {
+        if (p.measures.isNotEmpty() && on(Calque.COTES)) {
             val mp = paint(0xFFD81B60.toInt(), Paint.Style.STROKE, 3f * u)
             val mt = paint(Color.WHITE).apply { textSize = 22f * u; textAlign = Paint.Align.CENTER; isFakeBoldText = true }
             val mb = paint(0xFFD81B60.toInt())
@@ -524,10 +525,14 @@ object Render {
                 }
             }
         }
-        drawRegles(c, p, lvl, u, s, sels, { v -> sx(v) }, { v -> sy(v) })
+        // documentation : surface de chaque pièce et repères des portes et fenêtres (deux calques, éteints au départ)
+        if (on(Calque.SURFACES) || on(Calque.REPERES)) Dossier.planLayers(c, p, lvl, u, s, on(Calque.SURFACES), on(Calque.REPERES), { v -> sx(v) }, { v -> sy(v) })
+        if (on(Calque.COTES)) drawRegles(c, p, lvl, u, s, sels, { v -> sx(v) }, { v -> sy(v) })
         // axes de construction (bulles A–A et intervalles), puis le piquetage : cordeau et distances entre piquets, diagonales, piquets lettrés
-        drawAxes2d(c, p, u, s, sels, { v -> sx(v) }, { v -> sy(v) })
-        drawPegs2d(c, p, lvl, u, sels, { v -> sx(v) }, { v -> sy(v) })
+        if (on(Calque.PIQUETS)) {
+            drawAxes2d(c, p, u, s, sels, { v -> sx(v) }, { v -> sy(v) })
+            drawPegs2d(c, p, lvl, u, sels, { v -> sx(v) }, { v -> sy(v) })
+        }
         drawDraft2d(c, p, u, { v -> sx(v) }, { v -> sy(v) })
     }
 

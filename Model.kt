@@ -481,6 +481,34 @@ fun levelName(k: Int): String = when {
     else -> "Étage $k"
 }
 
+/** Calques du plan 2D : chacun se montre, se cache ou se verrouille (ses éléments ne se touchent plus). La 3D montre toujours tout. */
+enum class Calque(val label: String, val aide: String) {
+    MURS("Murs", "Murs et leurs jonctions"),
+    OUVERTURES("Portes et fenêtres", "Ouvertures posées dans les murs"),
+    STRUCTURE("Poteaux et poutres", "Poteaux, poutres et garde-corps"),
+    DALLES("Dalles et surfaces", "Dalles, balcons, terrasses, plafonds, gazon"),
+    ESCALIERS("Escaliers", "Escaliers et marches d'entrée"),
+    MOBILIER("Mobilier et objets", "Meubles, sanitaires, arbres, véhicules"),
+    TEXTES("Textes", "Textes et étiquettes"),
+    DESSINS("Dessins", "Traits, arcs et hachures"),
+    COTES("Cotes et règles", "Règles posées, mesures et cotes automatiques"),
+    PIQUETS("Piquets et axes", "Piquetage de chantier"),
+    SURFACES("Surfaces des pièces", "Écrit la surface de chaque pièce sur le plan"),
+    REPERES("Repères des ouvertures", "P1, P2… et F1, F2… à côté de chaque porte et fenêtre")
+}
+
+/** Calques cachés dans un nouveau projet : les deux calques de documentation ne s'allument qu'à la demande. */
+val CALQUES_CACHES = setOf(Calque.SURFACES, Calque.REPERES)
+
+/** Cartouche technique : ce qui s'écrit dans le bandeau en bas de chaque feuille du dossier. papier : 0 = A4, 1 = A3 ; echelle : 0 = automatique, sinon 1/échelle. */
+data class Cartouche(
+    val client: String = "", val auteur: String = "", val lieu: String = "",
+    val phase: String = "Avant-projet", val indice: String = "A", val papier: Int = 0, val echelle: Int = 0
+)
+
+val ECHELLES = listOf(20, 25, 50, 75, 100, 125, 150, 200, 250, 500)
+val PHASES = listOf("Esquisse", "Avant-projet", "Permis de construire", "Exécution")
+
 /** Trait de cote affiché sur le plan par l'outil Mètre. */
 class MLine(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val label: String)
 
@@ -637,6 +665,30 @@ class Project {
     var regleSur by mutableStateOf(0L)
     /** Cotes, angles et marques d'angle droit qui s'affichent tout seuls sur les murs : coupés par défaut, les mesures se prennent avec la règle. */
     var cotesAuto by mutableStateOf(false)
+    // ---- documentation : calques du plan 2D et cartouche des feuilles (réglages du document, pas des actions à annuler)
+    var calquesCaches by mutableStateOf(CALQUES_CACHES)
+    var calquesBloques by mutableStateOf<Set<Calque>>(emptySet())
+    var cartouche by mutableStateOf(Cartouche())
+    fun calqueVisible(c: Calque) = c !in calquesCaches
+    /** Un élément ne se touche que si son calque est visible et déverrouillé. */
+    fun calqueTouchable(c: Calque) = c !in calquesCaches && c !in calquesBloques
+    fun montrerCalque(c: Calque, on: Boolean) { calquesCaches = if (on) calquesCaches - c else calquesCaches + c }
+    fun bloquerCalque(c: Calque, on: Boolean) { calquesBloques = if (on) calquesBloques + c else calquesBloques - c }
+
+    /** Donne un nom à une pièce : le texte qui s'y trouve est renommé, sinon un texte est posé au centre de la pièce (« Retour » l'annule). */
+    fun nameRoom(lv: Int, cx: Float, cy: Float, textId: Long, name: String) {
+        val nm = name.trim('\n', ' ')
+        if (nm.isEmpty()) return
+        val i = texts.indexOfFirst { it.id == textId }
+        if (i >= 0) {
+            if (texts[i].text == nm) return
+            snapshot(); texts[i] = texts[i].copy(text = nm); return
+        }
+        snapshot()
+        val id = nextId++
+        texts.add(tplText.copy(id = id, text = nm, x = cx, y = cy, lv = lv, lead = false, lx = 0f, ly = 0f, show = 0, rot = 0f))
+        textTick++
+    }
 
     /** Ajoute / retire un élément de la sélection (null = tout désélectionner). */
     fun toggleSel(s: Sel?) {
@@ -2540,6 +2592,12 @@ class Project {
         }
         root.put("regles", rga)
         root.put("cotesAuto", cotesAuto); root.put("regleFollow", regleFollow)
+        root.put("calquesCaches", calquesCaches.joinToString(",") { it.name })
+        root.put("calquesBloques", calquesBloques.joinToString(",") { it.name })
+        val ctj = JSONObject()
+        ctj.put("client", cartouche.client); ctj.put("auteur", cartouche.auteur); ctj.put("lieu", cartouche.lieu)
+        ctj.put("phase", cartouche.phase); ctj.put("indice", cartouche.indice); ctj.put("papier", cartouche.papier); ctj.put("echelle", cartouche.echelle)
+        root.put("cartouche", ctj)
         root.put("axeNames", axeNames); root.put("axeDims", axeDims); root.put("axeFollow", axeFollow)
         root.put("pegLines", pegLines); root.put("pegDiag", pegDiag); root.put("pegOuter", pegOuter)
         root.put("gridStep", gridStep.toDouble()); root.put("snapStep", snapStep.toDouble()); root.put("snapEnds", snapEnds)
@@ -2698,6 +2756,13 @@ class Project {
             }
         }
         cotesAuto = root.optBoolean("cotesAuto", false); regleFollow = root.optBoolean("regleFollow", true)
+        fun calqueSet(k: String): Set<Calque> = root.optString(k, "").split(',').mapNotNull { n -> Calque.values().firstOrNull { it.name == n.trim() } }.toSet()
+        calquesCaches = if (root.has("calquesCaches")) calqueSet("calquesCaches") else CALQUES_CACHES
+        calquesBloques = calqueSet("calquesBloques")
+        cartouche = root.optJSONObject("cartouche")?.let { o ->
+            Cartouche(o.optString("client", ""), o.optString("auteur", ""), o.optString("lieu", ""), o.optString("phase", "Avant-projet"),
+                o.optString("indice", "A"), o.optInt("papier", 0).coerceIn(0, 1), o.optInt("echelle", 0).let { if (it in ECHELLES) it else 0 })
+        } ?: Cartouche()
         axeNames = root.optInt("axeNames", 0).coerceIn(0, 2); axeDims = root.optBoolean("axeDims", true); axeFollow = root.optBoolean("axeFollow", true)
         pegLines = root.optBoolean("pegLines", true); pegDiag = root.optBoolean("pegDiag", true); pegOuter = root.optBoolean("pegOuter", false)
         gridStep = root.fl("gridStep", 1f).coerceIn(0f, 10f); snapStep = root.fl("snapStep", 0.1f).coerceIn(0f, 10f)
@@ -2784,39 +2849,40 @@ class Project {
     fun pick(x: Float, y: Float, wallR: Float = 0.35f, only: Tool? = null): Sel? {
         if (only == null || only == Tool.PEG) {
             val r = if (only == Tool.PEG) max(wallR, 0.3f) else 0.2f
-            pegs.lastOrNull { it.lv == level && hypot(x - it.x, y - it.y) <= r }?.let { return Sel.P(it.id) }
+            pegs.lastOrNull { calqueTouchable(Calque.PIQUETS) && it.lv == level && hypot(x - it.x, y - it.y) <= r }?.let { return Sel.P(it.id) }
             if (only == Tool.PEG) return null
         }
         if (only == null || only == Tool.TEXT) {
-            texts.lastOrNull { it.lv == level && textHit(it, x, y, 0.12f) }?.let { return Sel.L(it.id) }
+            texts.lastOrNull { calqueTouchable(Calque.TEXTES) && it.lv == level && textHit(it, x, y, 0.12f) }?.let { return Sel.L(it.id) }
             if (only == Tool.TEXT) return null
         }
         if (only == null || only == Tool.DRAW) {
-            drawings.lastOrNull { it.lv == level && it.kind != DKind.HATCH && dessinHit(it, x, y, 0.12f) }?.let { return Sel.G(it.id) }
-            if (only == Tool.DRAW) return drawings.lastOrNull { it.lv == level && it.kind == DKind.HATCH && dessinHit(it, x, y, 0.12f) }?.let { Sel.G(it.id) }
+            drawings.lastOrNull { calqueTouchable(Calque.DESSINS) && it.lv == level && it.kind != DKind.HATCH && dessinHit(it, x, y, 0.12f) }?.let { return Sel.G(it.id) }
+            if (only == Tool.DRAW) return drawings.lastOrNull { calqueTouchable(Calque.DESSINS) && it.lv == level && it.kind == DKind.HATCH && dessinHit(it, x, y, 0.12f) }?.let { Sel.G(it.id) }
         }
         if (only == Tool.BEAM || only == Tool.RAIL) {
-            return barres.lastOrNull { it.lv == level && (only == Tool.BEAM) == (it.kind == BarKind.POUTRE) && segDist(x, y, it.ax, it.ay, it.bx, it.by) <= max(it.w / 2, 0.1f) + max(0.1f, wallR - 0.25f) }?.let { Sel.B(it.id) }
+            return barres.lastOrNull { calqueTouchable(Calque.STRUCTURE) && it.lv == level && (only == Tool.BEAM) == (it.kind == BarKind.POUTRE) && segDist(x, y, it.ax, it.ay, it.bx, it.by) <= max(it.w / 2, 0.1f) + max(0.1f, wallR - 0.25f) }?.let { Sel.B(it.id) }
         }
         if (only == null || only == Tool.DOOR || only == Tool.WINDOW) {
             openings.firstOrNull { op ->
-                (only == null || (only == Tool.DOOR) == (op.type == OType.DOOR)) &&
+                calqueTouchable(Calque.OUVERTURES) &&
+                    (only == null || (only == Tool.DOOR) == (op.type == OType.DOOR)) &&
                     (opCenter(op)?.let { hypot(x - it.first, y - it.second) < max(op.w / 2, if (only == null) 0f else 0.3f) } ?: false)
             }?.let { return Sel.O(it.id) }
         }
         if (only == null || only == Tool.COLUMN) {
-            columns.firstOrNull { it.lv == level && abs(x - it.x) <= it.size / 2 + 0.1f && abs(y - it.y) <= it.depth / 2 + 0.1f }?.let { return Sel.C(it.id) }
+            columns.firstOrNull { calqueTouchable(Calque.STRUCTURE) && it.lv == level && abs(x - it.x) <= it.size / 2 + 0.1f && abs(y - it.y) <= it.depth / 2 + 0.1f }?.let { return Sel.C(it.id) }
         }
         if (only != null && only != Tool.DECO && only != Tool.STAIR && only != Tool.ENTRY) {
-            if (only == Tool.WALL) return nearestWall(x, y, wallR)?.let { Sel.W(it.first.id) }
+            if (only == Tool.WALL) return if (!calqueTouchable(Calque.MURS)) null else nearestWall(x, y, wallR)?.let { Sel.W(it.first.id) }
             if (only == Tool.SLAB || only == Tool.SURFACE) {
-                return slabs.lastOrNull { it.lv == level && (only == Tool.SURFACE) == (it.name != "Dalle") && inside(it.pts, x, y) }?.let { Sel.S(it.id) }
+                return slabs.lastOrNull { calqueTouchable(Calque.DALLES) && it.lv == level && (only == Tool.SURFACE) == (it.name != "Dalle") && inside(it.pts, x, y) }?.let { Sel.S(it.id) }
             }
             if (only == Tool.COLUMN || only == Tool.DOOR || only == Tool.WINDOW) return null
         }
         decos.lastOrNull { d ->
             if (only != null && only != Tool.DECO) return@lastOrNull false
-            if (d.lv != level) return@lastOrNull false
+            if (d.lv != level || !calqueTouchable(Calque.MOBILIER)) return@lastOrNull false
             val r = -Math.toRadians(d.rot.toDouble())
             val dx = x - d.x; val dy = y - d.y
             val u = dx * cos(r).toFloat() - dy * sin(r).toFloat()
@@ -2824,7 +2890,7 @@ class Project {
             abs(u) <= d.w / 2 + 0.05f && abs(v) <= d.d / 2 + 0.05f
         }?.let { return Sel.D(it.id) }
         stairs.lastOrNull { st ->
-            if (st.lv != level) return@lastOrNull false
+            if (st.lv != level || !calqueTouchable(Calque.ESCALIERS)) return@lastOrNull false
             if (only != null && (only != Tool.STAIR && only != Tool.ENTRY || (only == Tool.ENTRY) != st.kind.entry)) return@lastOrNull false
             val g = stairGeo(st)
             val r = -Math.toRadians(st.rot.toDouble())
@@ -2834,10 +2900,10 @@ class Project {
             abs(u) <= g.hu + 0.05f && abs(v) <= g.hv + 0.05f
         }?.let { return Sel.T(it.id) }
         if (only != null) return null
-        nearestWall(x, y, wallR)?.let { return Sel.W(it.first.id) }
-        barres.lastOrNull { it.lv == level && segDist(x, y, it.ax, it.ay, it.bx, it.by) <= max(it.w / 2, 0.1f) + 0.1f }?.let { return Sel.B(it.id) }
-        slabs.lastOrNull { it.lv == level && inside(it.pts, x, y) }?.let { return Sel.S(it.id) }
-        drawings.lastOrNull { it.lv == level && it.kind == DKind.HATCH && dessinHit(it, x, y, 0.05f) }?.let { return Sel.G(it.id) }
+        if (calqueTouchable(Calque.MURS)) nearestWall(x, y, wallR)?.let { return Sel.W(it.first.id) }
+        barres.lastOrNull { calqueTouchable(Calque.STRUCTURE) && it.lv == level && segDist(x, y, it.ax, it.ay, it.bx, it.by) <= max(it.w / 2, 0.1f) + 0.1f }?.let { return Sel.B(it.id) }
+        slabs.lastOrNull { calqueTouchable(Calque.DALLES) && it.lv == level && inside(it.pts, x, y) }?.let { return Sel.S(it.id) }
+        drawings.lastOrNull { calqueTouchable(Calque.DESSINS) && it.lv == level && it.kind == DKind.HATCH && dessinHit(it, x, y, 0.05f) }?.let { return Sel.G(it.id) }
         return null
     }
 

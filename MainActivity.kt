@@ -1090,6 +1090,49 @@ fun LevelMenu(p: Project) {
     }
 }
 
+/** Les calques : un bouton rond sur le plan (colonne de droite, sous le plein écran), qui déroule la liste. La case montre ou cache un calque ; le cadenas le bloque (ses éléments ne se touchent plus). */
+@Composable
+fun CalquesMenu(p: Project) {
+    var open by remember { mutableStateOf(false) }
+    // un point jaune rappelle qu'un calque est caché ou bloqué : le plan affiché n'est alors pas complet
+    val alerte = p.calquesBloques.isNotEmpty() || (p.calquesCaches - CALQUES_CACHES).isNotEmpty()
+    Box {
+        // rond, comme les boutons de zoom : il se range dans la colonne de droite, qui ne manque jamais de place
+        Box(Modifier.size(38.dp).clip(CircleShape).background(Color(0xE60D2A6B)).clickable { open = true }, contentAlignment = Alignment.Center) {
+            IconGlyph(Ico.CALQUES, 22.dp, Color.White)
+        }
+        if (alerte) Box(Modifier.align(Alignment.TopEnd).size(12.dp).clip(CircleShape).background(Color(0xFFFFD54F)).border(1.5.dp, Color.White, CircleShape))
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp).widthIn(max = 270.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Calques", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0D2A6B))
+                Text("Case cochée : visible. Cadenas : bloqué.", fontSize = 11.sp, color = Color.Gray)
+                Calque.values().forEach { c ->
+                    val bloque = c in p.calquesBloques
+                    val visible = p.calqueVisible(c)
+                    Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable { p.montrerCalque(c, !visible) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.size(24.dp).clip(RoundedCornerShape(6.dp)).background(if (visible) Color(0xFF0D2A6B) else Color(0xFFEEF1F6))
+                                    .border(1.5.dp, if (visible) Color(0xFF0D2A6B) else Color(0xFF90A4AE), RoundedCornerShape(6.dp)),
+                                contentAlignment = Alignment.Center
+                            ) { if (visible) IconGlyph(Ico.CHECK, 16.dp, Color.White) }
+                            Spacer(Modifier.width(10.dp))
+                            Text(c.label, fontSize = 13.sp, maxLines = 1, fontWeight = if (visible) FontWeight.Bold else FontWeight.Normal, color = if (visible) Color.Black else Color.Gray)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(if (bloque) Color(0xFFD32F2F) else Color(0xFFEEF1F6))
+                                .clickable { p.bloquerCalque(c, !bloque) },
+                            contentAlignment = Alignment.Center
+                        ) { IconGlyph(Ico.LOCK, 18.dp, if (bloque) Color.White else Color(0xFF90A4AE)) }
+                    }
+                }
+                Text("La vue 3D montre toujours tout.", Modifier.padding(top = 4.dp), fontSize = 11.sp, color = Color.Gray)
+            }
+        }
+    }
+}
+
 /** Petit bouton à icône seule pour la barre du haut. */
 @Composable
 fun BarIcon(ico: Ico, fill: Color? = null, onClick: () -> Unit) {
@@ -2032,6 +2075,12 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                         DropdownMenuItem(text = { Text("Plan 2D (PDF)") }, onClick = {
                             menu = false; toast(Export.savePdf(ctx, project, yaw, pitch, zoom, projName, true), docDir)
                         })
+                        DropdownMenuItem(text = { Text("Dossier du plan (PDF)") }, onClick = {
+                            menu = false
+                            val ct = project.cartouche
+                            val ok = try { Export.saveDossier(ctx, project, projName, DossierOpt(papier = ct.papier, echelle = ct.echelle, date = Export.dateDuJour()), projName) } catch (e: Exception) { false }
+                            toast(ok, docDir)
+                        })
                         DropdownMenuItem(text = { Text("Vue 3D (image)") }, onClick = {
                             menu = false; toast(Export.savePng(ctx, Export.view3dBitmap(project, yaw, pitch, zoom, dims3d, texts3d, pegs3d), "vue3d", projName), imgDir)
                         })
@@ -2062,7 +2111,7 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
             }
             // onglets : le onglet actif montre son nom, les autres seulement leur icône
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                listOf(Ico.PLAN2D to "Plan 2D", Ico.CUBE to "Vue 3D", Ico.FACADE to "Façades", Ico.ROOF to "Toit", Ico.IMAGE to "Image").forEachIndexed { i, t ->
+                listOf(Ico.PLAN2D to "Plan 2D", Ico.CUBE to "Vue 3D", Ico.FACADE to "Façades", Ico.ROOF to "Toit", Ico.IMAGE to "Image", Ico.DOC to "Documents").forEachIndexed { i, t ->
                     val on = tab == i
                     Row(
                         Modifier.weight(if (on) 2.3f else 1f).height(32.dp).clip(RoundedCornerShape(10.dp))
@@ -2139,7 +2188,8 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                     }
                     if (roofOpen) RoofPanel(project)
                 }
-                else -> ImageTab(project, projName) { tab = 0 }
+                4 -> ImageTab(project, projName) { tab = 0 }
+                else -> DocumentsScreen(project, projName)
             }
         }
         if (tab == 0 && !hide) {
@@ -2509,6 +2559,204 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                 scale = s.coerceIn(15f, 300f); off = Offset(ox, oy)
             }
             RoundIcon(Ico.FULL, 38.dp) { onFull() }
+            CalquesMenu(p)
         }
+    }
+}
+
+// ====================================================================================================
+// Documents : cartouche, surfaces des pièces, portes et fenêtres, et export du dossier du plan
+// ====================================================================================================
+
+@Composable
+private fun DocCard(titre: String, aide: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White).border(1.dp, Color(0xFFDDE3EC), RoundedCornerShape(14.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(titre, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0D2A6B))
+        if (aide != null) Text(aide, fontSize = 11.sp, color = Color.Gray)
+        content()
+    }
+}
+
+/** Une ligne de tableau : à gauche le libellé (et une précision en gris), à droite la valeur. */
+@Composable
+private fun DocLine(gauche: String, droite: String, gras: Boolean = false, precision: String? = null, onClick: (() -> Unit)? = null) {
+    Row(
+        (if (onClick != null) Modifier.fillMaxWidth().clickable { onClick() } else Modifier.fillMaxWidth()).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(gauche, fontSize = 13.sp, fontWeight = if (gras) FontWeight.Bold else FontWeight.Normal, maxLines = 2)
+            if (precision != null) Text(precision, fontSize = 11.sp, color = Color.Gray, maxLines = 2)
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(droite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+@Composable
+fun DocumentsScreen(p: Project, projName: String) {
+    val ctx = LocalContext.current
+    var rev by remember { mutableIntStateOf(0) }                 // augmente quand une pièce est nommée : les tableaux se recalculent
+    var cotes by remember { mutableStateOf(false) }
+    var surfaces by remember { mutableStateOf(true) }
+    var reperes by remember { mutableStateOf(true) }
+    var tableaux by remember { mutableStateOf(true) }
+    var facades by remember { mutableStateOf(false) }
+    var apercu by remember { mutableStateOf(false) }
+    var feuille by remember { mutableIntStateOf(0) }
+    var apercuBmp by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var naming by remember { mutableStateOf<Piece?>(null) }
+    var nameText by remember { mutableStateOf("") }
+
+    val ct = p.cartouche
+    val utilisee = Dossier.echelleUtilisee(p, ct.papier, ct.echelle)
+    val opt = DossierOpt(
+        papier = ct.papier, echelle = ct.echelle, cotes = cotes, surfaces = surfaces, reperes = reperes,
+        tableaux = tableaux, facades = facades, date = Export.dateDuJour()
+    )
+    val cleFeuilles = listOf<Any>(ct.papier, ct.echelle, cotes, surfaces, reperes, tableaux, facades, rev)
+    val titres = remember(cleFeuilles) { Dossier.feuilles(p, projName, opt).map { it.titre } }
+    val niveaux = remember(rev) { p.niveauxUtiles() }
+    val pieces = remember(rev) { niveaux.map { it to p.pieces(it) } }
+    val portes = remember(rev) { p.typesOuv(OType.DOOR) }
+    val fenetres = remember(rev) { p.typesOuv(OType.WINDOW) }
+    val feuilleVue = feuille.coerceIn(0, (titres.size - 1).coerceAtLeast(0))
+
+    // L'aperçu se dessine hors de la composition : le dessin d'une feuille change brièvement des réglages du plan, puis les remet.
+    LaunchedEffect(listOf<Any>(apercu, feuilleVue, ct, cotes, surfaces, reperes, tableaux, facades, rev)) {
+        apercuBmp = if (apercu) try { Export.dossierBitmap(p, projName, opt, feuilleVue) } catch (e: Throwable) { null } else null
+    }
+
+    fun exporter() {
+        val ok = try { Export.saveDossier(ctx, p, projName, opt, projName) } catch (e: Exception) { false }
+        Toast.makeText(ctx, if (ok) "Enregistré : Téléchargements/ConceptionDePlan/$projName" else "Échec de l'enregistrement", Toast.LENGTH_LONG).show()
+    }
+
+    Column(
+        Modifier.fillMaxSize().background(Color(0xFFF4F6FA)).verticalScroll(rememberScrollState()).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("Documents du plan", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text("Feuilles à l'échelle avec cartouche, surfaces des pièces et liste des portes et fenêtres, prêtes à imprimer.", fontSize = 12.sp, color = Color.Gray)
+
+        DocCard("Cartouche", "Le bandeau écrit en bas de chaque feuille.") {
+            OutlinedTextField(value = ct.client, onValueChange = { p.cartouche = p.cartouche.copy(client = it.take(60)) }, singleLine = true, modifier = Modifier.fillMaxWidth(), label = { Text("Maître d'ouvrage") })
+            OutlinedTextField(value = ct.lieu, onValueChange = { p.cartouche = p.cartouche.copy(lieu = it.take(60)) }, singleLine = true, modifier = Modifier.fillMaxWidth(), label = { Text("Lieu du chantier") })
+            OutlinedTextField(value = ct.auteur, onValueChange = { p.cartouche = p.cartouche.copy(auteur = it.take(60)) }, singleLine = true, modifier = Modifier.fillMaxWidth(), label = { Text("Dessiné par") })
+            Text("Phase", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0D2A6B))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                PHASES.forEach { ph -> Chip(ph, ct.phase == ph) { p.cartouche = p.cartouche.copy(phase = ph) } }
+            }
+            Text("Indice de révision", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0D2A6B))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("A", "B", "C", "D", "E", "F").forEach { ix -> Chip(ix, ct.indice == ix) { p.cartouche = p.cartouche.copy(indice = ix) } }
+            }
+        }
+
+        DocCard("Feuille") {
+            Text("Format du papier", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0D2A6B))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Chip("A4", ct.papier == 0) { p.cartouche = p.cartouche.copy(papier = 0) }
+                Chip("A3", ct.papier == 1) { p.cartouche = p.cartouche.copy(papier = 1) }
+            }
+            Text("Échelle du plan", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0D2A6B))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Chip("Automatique", ct.echelle == 0) { p.cartouche = p.cartouche.copy(echelle = 0) }
+                ECHELLES.forEach { e -> Chip("1:$e", ct.echelle == e) { p.cartouche = p.cartouche.copy(echelle = e) } }
+            }
+            Text("Échelle utilisée : 1:$utilisee" + (if (ct.echelle == 0) " (choisie pour que tout le plan tienne)" else ""), fontSize = 12.sp)
+            if (!Dossier.tient(p, ct.papier, utilisee)) {
+                Text("À cette échelle, le plan dépasse de la feuille. Choisissez une échelle plus petite, ou le format A3.", fontSize = 12.sp, color = Color(0xFFD32F2F), fontWeight = FontWeight.Bold)
+            }
+        }
+
+        DocCard("Contenu du dossier", "Un plan par niveau, puis les tableaux.") {
+            ChipGroup(null, listOf("Surfaces des pièces" to surfaces), 1) { surfaces = !surfaces }
+            ChipGroup(null, listOf("Repères des portes et fenêtres" to reperes), 1) { reperes = !reperes }
+            ChipGroup(null, listOf("Cotes automatiques" to cotes), 1) { cotes = !cotes }
+            ChipGroup(null, listOf("Tableaux (surfaces, portes et fenêtres)" to tableaux), 1) { tableaux = !tableaux }
+            ChipGroup(null, listOf("Quatre façades" to facades), 1) { facades = !facades }
+        }
+
+        DocCard("Dossier en PDF", "${titres.size} feuille" + (if (titres.size > 1) "s" else "") + " · " + (if (ct.papier == 1) "A3" else "A4") + " · échelle 1:$utilisee") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { apercu = !apercu }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp), colors = btnColors(apercu)) {
+                    Text(if (apercu) "Masquer l'aperçu" else "Voir l'aperçu", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+                Button(onClick = { exporter() }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp), colors = btnColors(true)) {
+                    Text("Enregistrer le PDF", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+            }
+            if (apercu) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    titres.indices.forEach { i -> Chip("${i + 1}", feuilleVue == i) { feuille = i } }
+                }
+                Text(titres.getOrElse(feuilleVue) { "" }, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                val b = apercuBmp
+                if (b != null) Image(b.asImageBitmap(), "Aperçu de la feuille", Modifier.fillMaxWidth().aspectRatio(b.width.toFloat() / b.height).border(1.dp, Color(0xFFB0BEC5), RoundedCornerShape(2.dp)))
+            }
+        }
+
+        if (p.walls.isEmpty() && p.slabs.isEmpty()) {
+            DocCard("Surfaces et quantités") { Text("Le plan est vide. Dessinez des murs : les surfaces des pièces, les quantités et la liste des portes et fenêtres apparaîtront ici.", fontSize = 13.sp) }
+        }
+
+        for ((k, liste) in pieces) {
+            val autres = p.autresSurfaces(k)
+            val qtes = p.metres(k)
+            if (liste.isEmpty() && autres.isEmpty() && qtes.isEmpty()) continue
+            DocCard("Surfaces – " + levelName(k), "Surface nette : à l'intérieur des murs. Touchez une pièce pour la nommer.") {
+                if (liste.isEmpty()) Text("Aucune pièce fermée à ce niveau. Fermez les murs d'une pièce pour obtenir sa surface.", fontSize = 12.sp, color = Color.Gray)
+                for (pc in liste) {
+                    DocLine(
+                        pc.nom, "%.2f m²".format(pc.nette), gras = pc.nomDonne,
+                        precision = "Périmètre %.2f m · ".format(pc.perim) + (if (pc.nomDonne) "touchez pour renommer" else "touchez pour nommer")
+                    ) { naming = pc; nameText = if (pc.nomDonne) pc.nom else "" }
+                }
+                if (liste.size > 1) DocLine("Total des pièces", "%.2f m²".format(liste.let { totalPieces(it) }), gras = true)
+                if (autres.isNotEmpty()) {
+                    Text("Autres surfaces", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0D2A6B), modifier = Modifier.padding(top = 4.dp))
+                    for ((lab, n, s) in autres) DocLine(if (n > 1) "$lab ($n)" else lab, "%.2f m²".format(s))
+                }
+                if (qtes.isNotEmpty()) {
+                    Text("Quantités", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0D2A6B), modifier = Modifier.padding(top = 4.dp))
+                    for (m in qtes) DocLine(m.label, m.valeur)
+                }
+            }
+        }
+
+        if (portes.isNotEmpty() || fenetres.isNotEmpty()) {
+            DocCard("Portes et fenêtres", "Les repères P1, P2… et F1, F2… se lisent sur le plan quand le calque « Repères des ouvertures » est allumé.") {
+                for ((titre, types) in listOf("Portes" to portes, "Fenêtres" to fenetres)) {
+                    if (types.isEmpty()) continue
+                    Text("$titre (${types.sumOf { it.qte }})", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0D2A6B), modifier = Modifier.padding(top = 2.dp))
+                    for (t in types) {
+                        val allege = if (t.type == OType.WINDOW) " · allège ${(t.sill * 100).roundToInt()} cm" else ""
+                        DocLine(designation(t.type, t.kind, t.shape) + " · " + dimOuv(t.w, t.h), "× ${t.qte}", precision = t.reps.joinToString(", ") + allege)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+
+    naming?.let { pc ->
+        AlertDialog(
+            onDismissRequest = { naming = null },
+            title = { Text("Nom de la pièce") },
+            text = {
+                Column {
+                    OutlinedTextField(value = nameText, onValueChange = { nameText = it.take(40) }, singleLine = true, placeholder = { Text("Ex : Salon, Chambre 1, Cuisine") })
+                    Text("Le nom s'écrit sur le plan, au centre de la pièce.", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(top = 6.dp))
+                }
+            },
+            confirmButton = {
+                Button(onClick = { p.nameRoom(pc.lv, pc.cx, pc.cy, pc.texteId, nameText); naming = null; rev++ }, colors = btnColors(true)) { Text("Enregistrer") }
+            },
+            dismissButton = { TextButton(onClick = { naming = null }) { Text("Annuler") } }
+        )
     }
 }

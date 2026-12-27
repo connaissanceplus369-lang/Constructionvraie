@@ -11,7 +11,7 @@ enum class Ico {
     SELECT, MOVE, PAN, ERASE, WALL, COLUMN, SLAB, DOOR, WINDOW, STAIR, ENTRY, SURFACE, DECO, TEXT, PEG,
     IMAGE, UNDO, TRASH, SAVE, EXPORT, FOLDER, PLAN2D, CUBE, FACADE, ROOF,
     ZOOM_IN, ZOOM_OUT, FIT, PLUS, MINUS, CHECK, SCAN, FLIP, COPY, CLOSE, LEVELS, RULER, REDO, MORE, FULL, ARROW, CHEV,
-    EDIT, TRANSFORM, DRAW, TRIM, GRID, BEAM, RAIL, BALCONY, TERRACE, CEILING, SHAPES
+    EDIT, TRANSFORM, DRAW, TRIM, GRID, BEAM, RAIL, BALCONY, TERRACE, CEILING, SHAPES, DOC, CALQUES, LOCK
 }
 
 object Icons {
@@ -251,6 +251,23 @@ object Icons {
                 // un cube et une sphère
                 rect(3f, 10f, 13f, 20f, true); poly(false, false, 3f, 10f, 6.5f, 6.5f, 16.5f, 6.5f, 13f, 10f); line(13f, 20f, 16.5f, 16.5f); line(16.5f, 6.5f, 16.5f, 16.5f)
                 circle(18f, 17.5f, 3.4f, true)
+            }
+            Ico.DOC -> {
+                // une feuille avec son tableau
+                poly(true, true, 6f, 3f, 14f, 3f, 19f, 8f, 19f, 21f, 6f, 21f)
+                poly(false, false, 14f, 3f, 14f, 8f, 19f, 8f)
+                line(9f, 12f, 16f, 12f); line(9f, 15f, 16f, 15f); line(9f, 18f, 13f, 18f)
+            }
+            Ico.CALQUES -> {
+                // trois feuilles superposées
+                poly(true, true, 12f, 3.5f, 21f, 8f, 12f, 12.5f, 3f, 8f)
+                poly(false, false, 3f, 12f, 12f, 16.5f, 21f, 12f); poly(false, false, 3f, 16f, 12f, 20.5f, 21f, 16f)
+            }
+            Ico.LOCK -> {
+                // un cadenas
+                rect(5.5f, 11f, 18.5f, 21f, true, 1.5f)
+                poly(false, false, 8.5f, 11f, 8.5f, 7.5f, 10f, 4.8f, 12f, 3.8f, 14f, 4.8f, 15.5f, 7.5f, 15.5f, 11f)
+                dot(12f, 16f, 1.6f)
             }
             Ico.GRID -> {
                 rect(4f, 4f, 20f, 20f)
