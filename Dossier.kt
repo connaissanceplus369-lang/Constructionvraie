@@ -574,7 +574,7 @@ object Dossier {
                 liste.add(Feuille(titre) { c, n, total ->
                     cartoucheEtCadre(c, p, nom, o, pw, ph, titre, n, total, "—")
                     c.save(); c.clipRect(z.left, z.top, z.right, z.bottom); c.translate(z.left, z.top)
-                    Render.view3d(c, p, z.width(), z.height(), a, 0f, 1f, true)
+                    Lumiere.enJournee { Render.view3d(c, p, z.width(), z.height(), a, 0f, 1f, true) }
                     c.restore()
                 })
             }

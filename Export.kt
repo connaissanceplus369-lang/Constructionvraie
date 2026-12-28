@@ -41,7 +41,7 @@ object Export {
         try { Render.pegSheet(c, p, w, h) } finally { p.level = old }
     }
 
-    fun view3dBitmap(p: Project, yaw: Float, pitch: Float, zoom: Float, dims: Int = 0, texts: Boolean = true, pegs: Boolean = true) = bmp({ c, w, h -> Render.view3d(c, p, w, h, yaw, pitch, zoom, false, dims, texts, pegs) }, "Vue 3D")
+    fun view3dBitmap(p: Project, cam: Cam3D, dims: Int = 0, texts: Boolean = true, pegs: Boolean = true) = bmp({ c, w, h -> Render.view3d(c, p, w, h, cam, dims, texts, pegs) }, "Vue 3D")
     fun facadeBitmap(p: Project, name: String, yaw: Float) = bmp({ c, w, h -> Render.view3d(c, p, w, h, yaw, 0f, 1f, true) }, "Façade $name")
 
     fun savePng(ctx: Context, b: Bitmap, name: String, folder: String): Boolean {
@@ -55,7 +55,7 @@ object Export {
         return true
     }
 
-    fun savePdf(ctx: Context, p: Project, yaw: Float, pitch: Float, zoom: Float, folder: String, only2D: Boolean = false): Boolean {
+    fun savePdf(ctx: Context, p: Project, cam: Cam3D, folder: String, only2D: Boolean = false): Boolean {
         val pw = 842; val ph = 595
         val pages = mutableListOf<Pair<String, (Canvas, Float, Float) -> Unit>>()
         val lvs = usedLevels(p)
@@ -63,7 +63,7 @@ object Export {
         // une page « Piquetage » par niveau qui a des piquets ; les axes (valables pour tout le bâtiment) en ont une seule s'il n'y a aucun piquet
         val pegLevels = lvs.filter { k -> p.pegs.any { it.lv == k } }.ifEmpty { if (p.axes.isNotEmpty()) listOf(lvs.first()) else emptyList() }
         for (k in pegLevels) pages += ("Piquetage" + (if (pegLevels.size > 1) " – " + levelName(k) else "")) to { c: Canvas, w: Float, h: Float -> drawPegSheet(p, k, c, w, h) }
-        if (!only2D) pages += "Vue 3D" to { c: Canvas, w: Float, h: Float -> Render.view3d(c, p, w, h, yaw, pitch, zoom, false) }
+        if (!only2D) pages += "Vue 3D" to { c: Canvas, w: Float, h: Float -> Render.view3d(c, p, w, h, cam) }
         if (!only2D) for ((n, a) in FACADES) pages += "Façade $n" to { c: Canvas, w: Float, h: Float -> Render.view3d(c, p, w, h, a, 0f, 1f, true) }
         val doc = PdfDocument()
         val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF263238.toInt(); textSize = 22f; isFakeBoldText = true }

@@ -1089,29 +1089,61 @@ object Render {
     var realistic = true
     /** Afficher les plafonds en 3D (ils cachent l'intérieur vu d'en haut). */
     var ceilings = true
+    /** Un sol carrelé dans les pièces du rez-de-chaussée (sinon on voit l'herbe à l'intérieur de la maison). */
+    var groundFloors = true
 
-    private const val SUN_X = 0.42f
-    private const val SUN_Y = -0.52f
-    private const val SUN_Z = 0.74f
-    private const val SKY_TOP = 0xFF5B9BD5.toInt()
-    private const val SKY_HORIZON = 0xFFD9E7F0.toInt()
+    /** Réglages de lumière lus au début de chaque image (voir Lumiere) : direction du soleil, soleil bas, nuit, lampes allumées. */
+    private var sunV = floatArrayOf(0.42f, -0.52f, 0.74f)
+    private var sunWarm = 0f
+    private var night = false
+    private var lampsOn = false
+    private var SKY_TOP = 0xFF5B9BD5.toInt()
+    private var SKY_HORIZON = 0xFFD9E7F0.toInt()
     /** herbe très lointaine, vue à travers la brume */
-    private const val FOG_GROUND = 0xFFC4D9C6.toInt()
+    private var FOG_GROUND = 0xFFC4D9C6.toInt()
+    private val LAMP_COLOR = 0xFFFFF59D.toInt()
+    private val GLASS_DAY = 0x887FB8E6.toInt()
+    private val GLASS_MODERN = 0xB82A3745.toInt()
+    private val GLASS_LIT = 0xC8FFD98A.toInt()
+
+    private fun mixCol(a: Int, b: Int, t: Float): Int {
+        if (t <= 0f) return a
+        fun ch(x: Int, y: Int) = (x + (y - x) * t).toInt().coerceIn(0, 255)
+        return Color.argb(255, ch(Color.red(a), Color.red(b)), ch(Color.green(a), Color.green(b)), ch(Color.blue(a), Color.blue(b)))
+    }
+
+    private fun lightSetup() {
+        sunV = Lumiere.vecteur(); night = Lumiere.nuit; lampsOn = Lumiere.nuit && Lumiere.lampes; sunWarm = Lumiere.rasant()
+        if (night) { SKY_TOP = 0xFF08122B.toInt(); SKY_HORIZON = 0xFF263E66.toInt(); FOG_GROUND = 0xFF1A2938.toInt() }
+        else {
+            SKY_TOP = 0xFF5B9BD5.toInt()
+            SKY_HORIZON = mixCol(0xFFD9E7F0.toInt(), 0xFFF3B684.toInt(), sunWarm)
+            FOG_GROUND = mixCol(0xFFC4D9C6.toInt(), 0xFFCDB394.toInt(), sunWarm)
+        }
+    }
 
     /**
      * Lumière reçue par une face (multiplicateurs rouge, vert, bleu), pour une normale unitaire tournée vers la caméra.
      * Soleil chaud d'un côté, ombre bleutée de l'autre, ciel au-dessus et reflet du sol en dessous.
      */
     private fun lightInto(out: FloatArray, nx: Float, ny: Float, nz: Float) {
-        val lam = (max(0f, nx * SUN_X + ny * SUN_Y + nz * SUN_Z) / 0.668f)
-        val ar: Float; val ag: Float; val ab: Float
+        val lam = (max(0f, nx * sunV[0] + ny * sunV[1] + nz * sunV[2]) / 0.668f)
+        var ar: Float; var ag: Float; var ab: Float
         if (nz < 0f) {
             val t = nz + 1f
             ar = 0.38f + (0.56f - 0.38f) * t; ag = 0.36f + (0.57f - 0.36f) * t; ab = 0.33f + (0.59f - 0.33f) * t
         } else {
             ar = 0.56f + (0.64f - 0.56f) * nz; ag = 0.57f + (0.68f - 0.57f) * nz; ab = 0.59f + (0.76f - 0.59f) * nz
         }
-        out[0] = min(1f, ar + 0.42f * lam); out[1] = min(1f, ag + 0.38f * lam); out[2] = min(1f, ab + 0.30f * lam)
+        if (night) {
+            // nuit : ciel sombre et bleuté, un peu de clarté de lune
+            ar *= 0.30f; ag *= 0.35f; ab *= 0.52f
+            out[0] = min(1f, ar + 0.10f * lam); out[1] = min(1f, ag + 0.14f * lam); out[2] = min(1f, ab + 0.22f * lam)
+            return
+        }
+        // soleil bas : lumière plus orangée
+        val wr = 0.42f + 0.10f * sunWarm; val wg = 0.38f - 0.06f * sunWarm; val wb = 0.30f - 0.14f * sunWarm
+        out[0] = min(1f, ar + wr * lam); out[1] = min(1f, ag + wg * lam); out[2] = min(1f, ab + wb * lam)
     }
 
     /** Sol réaliste : un grand carré d'herbe aligné sur la caméra, qui se perd dans la brume de l'horizon. */
@@ -1130,7 +1162,7 @@ object Render {
     private fun castShadows(p: Project, show: Int, tr: (FloatArray) -> FloatArray, contact: Path): Path {
         val path = Path()
         val fh = p.floorH
-        val kx = SUN_X / SUN_Z; val ky = SUN_Y / SUN_Z
+        val kx = sunV[0] / sunV[2]; val ky = sunV[1] / sunV[2]
         fun gp(x: Float, y: Float, z: Float) = tr(floatArrayOf(x - kx * z, -y - ky * z, -0.01f))
         fun poly(q: List<FloatArray>) {
             var area = 0f
@@ -1658,7 +1690,7 @@ object Render {
         return out
     }
 
-    private fun extrude(f: MutableList<Face>, pts: List<Pair<Float, Float>>, z0: Float, z1: Float, mat: Mat, tint: Int, bias: Float) {
+    private fun extrude(f: MutableList<Face>, pts: List<Pair<Float, Float>>, z0: Float, z1: Float, mat: Mat, tint: Int, bias: Float, sides: Boolean = true) {
         val tris = triangulate(pts)
         for (t in tris) {
             val a = pts[t[0]]; val b = pts[t[1]]; val c = pts[t[2]]
@@ -1667,6 +1699,7 @@ object Render {
             f += Face(listOf(W(a.first, a.second, z1), W(b.first, b.second, z1), W(c.first, c.second, z1)), bias = bias, mat = mat,
                 uv = floatArrayOf(a.first, a.second, b.first, b.second, c.first, c.second), tint = tint, noEdge = tris.size > 1)
         }
+        if (!sides) return
         var acc = 0f
         for (i in pts.indices) {
             val a = pts[i]; val b = pts[(i + 1) % pts.size]
@@ -2363,7 +2396,18 @@ object Render {
         }
     }
 
-    private fun buildFaces(p: Project, b: FloatArray): List<Face> {
+    /** Plafond en enduit (vue intérieure) : un dessus plat posé juste sous la dalle, qui couvre aussi le dessous des murs de l'étage. */
+    private fun plafond(f: MutableList<Face>, pts: List<Pair<Float, Float>>, z: Float) {
+        val tris = triangulate(pts)
+        for (t in tris) {
+            val a = pts[t[0]]; val b = pts[t[1]]; val c = pts[t[2]]
+            // décalage de -100 : avec les +2500 donnés en vue intérieure, le plafond se dessine après le dessus des dalles et le dessous des murs (même plan)
+            f += Face(listOf(W(a.first, a.second, z), W(b.first, b.second, z), W(c.first, c.second, z)), bias = -100f, mat = Mat.ENDUIT,
+                uv = floatArrayOf(a.first, a.second, b.first, b.second, c.first, c.second), noEdge = true)
+        }
+    }
+
+    private fun buildFaces(p: Project, b: FloatArray, indoor: Boolean = false, eyeLv: Int = 0): List<Face> {
         val f = ArrayList<Face>()
         val g = 4f
         val show = p.viewTo; val fh = p.floorH
@@ -2397,12 +2441,26 @@ object Render {
                 if (lv < 0) addBias(f, i0, 2000f)
             }
             // plancher : au-dessus du sous-sol et à chaque étage, il ferme chaque pièce par le dessous
-            if (lv >= 1 || (lv == 0 && bsmt)) {
-                for (room in p.rooms(lv)) {
-                    val i0 = f.size
-                    extrude(f, room, -0.18f, 0f, Mat.BETON, 0xFFD6D6D2.toInt(), 0f)
-                    shiftZ(f, i0, lv * fh)
-                }
+            // (vue intérieure : le sol du rez-de-chaussée existe aussi, et tous les planchers sont carrelés)
+            val gFloor = lv == 0 && !bsmt
+            val floorRooms = if (gFloor) (if (groundFloors) Camera3D.pieces(p, 0) else emptyList()) else if (lv >= 1 || (lv == 0 && bsmt) || (indoor && lv < 0)) p.rooms(lv) else emptyList()
+            for (room in floorRooms) {
+                val i0 = f.size
+                // vue intérieure : la tranche de la dalle est cachée dans l'épaisseur des murs, on ne la dessine pas (elle pendrait sous le plafond)
+                if (gFloor) extrude(f, room, -0.18f, 0f, Mat.CARRELAGE, -1, 800f, !indoor)
+                else if (indoor) extrude(f, room, -0.18f, 0f, Mat.CARRELAGE, -1, 0f, false)
+                else extrude(f, room, -0.18f, 0f, Mat.BETON, 0xFFD6D6D2.toInt(), 0f)
+                shiftZ(f, i0, lv * fh)
+            }
+        }
+        // vue intérieure : le plafond de l'étage où l'on se trouve est uni (enduit), sans joint sous les murs de l'étage du dessus
+        if (indoor && eyeLv + 1 <= show) {
+            val lc = eyeLv + 1
+            val zc = lc * fh - 0.005f
+            for (room in p.rooms(lc)) plafond(f, room, zc)
+            for (wl in p.walls) if (wl.lv == lc) {
+                val c = corners(p, wl)
+                if (c.size >= 8) plafond(f, listOf(c[0] to c[1], c[2] to c[3], c[4] to c[5], c[6] to c[7]), zc)
             }
         }
         for (col in p.columns) {
@@ -2442,8 +2500,62 @@ object Render {
         return f
     }
 
-    /** yaw/pitch en radians. ortho=true → vue de façade orthographique. */
-    fun view3d(c: Canvas, p: Project, w: Float, h: Float, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, dims: Int = 0, texts: Boolean = true, pegs: Boolean = true) {
+    /** Ancienne forme d'appel : yaw/pitch en radians ; ortho = vrai → vue de face orthographique (façades). */
+    fun view3d(c: Canvas, p: Project, w: Float, h: Float, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, dims: Int = 0, texts: Boolean = true, pegs: Boolean = true) =
+        view3d(c, p, w, h, Cam3D(if (ortho) ViewMode.FACADE else ViewMode.PERSP, yaw, pitch, zoom), dims, texts, pegs)
+
+    /** Vrai pendant un geste du doigt : textures simplifiées et ombres portées supprimées, pour que le mouvement reste fluide. */
+    var draft = false
+
+    /** Garde la partie d'un polygone (repère de la caméra) où a·x + b·y + c·z + e ≥ 0. Les points peuvent porter d'autres valeurs (texture), interpolées au passage. */
+    private fun clipPlane(pts: List<FloatArray>, a: Float, b: Float, c: Float, e: Float): List<FloatArray> {
+        if (pts.isEmpty()) return pts
+        val out = ArrayList<FloatArray>(pts.size + 2)
+        val n = pts.size
+        for (i in 0 until n) {
+            val p0 = pts[i]; val p1 = pts[(i + 1) % n]
+            val d0 = a * p0[0] + b * p0[1] + c * p0[2] + e; val d1 = a * p1[0] + b * p1[1] + c * p1[2] + e
+            val in0 = d0 >= 0f; val in1 = d1 >= 0f
+            if (in0) out.add(p0)
+            if (in0 != in1) {
+                val t = d0 / (d0 - d1)
+                out.add(FloatArray(p0.size) { p0[it] + (p1[it] - p0[it]) * t })
+            }
+        }
+        return out
+    }
+
+    /** Vue de l'intérieur : découpe devant la caméra et sur les quatre côtés de l'écran (avec une marge), pour que rien ne passe derrière l'observateur ni ne parte à l'infini. */
+    private fun clipView(pts: List<FloatArray>, fov: Float, w: Float, h: Float): List<FloatArray> {
+        var q = clipPlane(pts, 0f, 0f, 1f, -Camera3D.PROCHE)
+        val hx = w; val hy = h   // marge : un écran de plus de chaque côté
+        q = clipPlane(q, fov, 0f, hx, 0f)
+        q = clipPlane(q, -fov, 0f, hx, 0f)
+        q = clipPlane(q, 0f, fov, hy, 0f)
+        q = clipPlane(q, 0f, -fov, hy, 0f)
+        return q
+    }
+
+    /** Terrain très étendu, centré sur (ex, ey) (repère 3D), pour la vue intérieure et l'axonométrie. */
+    private fun worldGround(g: Face, ex: Float, ey: Float, rw: Float): Face {
+        val pts = listOf(floatArrayOf(ex - rw, ey - rw, -0.01f), floatArrayOf(ex + rw, ey - rw, -0.01f), floatArrayOf(ex + rw, ey + rw, -0.01f), floatArrayOf(ex - rw, ey + rw, -0.01f))
+        val sc = Mat.GAZON.tileM / 2.4f
+        val uv = FloatArray(8)
+        for ((i, q) in pts.withIndex()) { uv[2 * i] = q[0] * sc; uv[2 * i + 1] = -q[1] * sc }
+        return Face(pts, color = g.color, bias = 1000f, mat = Mat.GAZON, uv = uv, tint = 0xFFEEEDD6.toInt(), holes = g.holes, noEdge = true)
+    }
+
+    /**
+     * Dessine la maison en 3D selon la caméra : perspective (on tourne autour), axonométrique (projection parallèle, sans fuite),
+     * intérieur (un visiteur debout dans la maison) ou façade de face.
+     */
+    fun view3d(c: Canvas, p: Project, w: Float, h: Float, cam: Cam3D, dims: Int = 0, texts: Boolean = true, pegs: Boolean = true) {
+        lightSetup()
+        val yaw = cam.yaw; val pitch = cam.pitch; val zoom = cam.zoom
+        val ortho = cam.mode == ViewMode.FACADE         // vue de face, projection parallèle
+        val axo = cam.mode == ViewMode.AXO              // vue axonométrique, projection parallèle
+        val inside = cam.mode == ViewMode.INSIDE        // visiteur dans la maison
+        val flat = ortho || axo
         val real = realistic
         if (!real) c.drawRect(0f, 0f, w, h, Paint().apply { shader = LinearGradient(0f, 0f, 0f, h, 0xFF8DB9E4.toInt(), 0xFFEAF1F7.toInt(), Shader.TileMode.CLAMP) })
         val b = p.bounds()
@@ -2457,13 +2569,29 @@ object Render {
         val cz = zBot + maxH / 2
         val cY = cos(yaw); val sY = sin(yaw); val cP = cos(pitch); val sP = sin(pitch)
         val dist = ext * 3f
-        val s0 = (if (ortho) min(w / (ext * 1.3f), h / (maxH * 2.5f)) * zoom else min(w, h) / (ext * 1.6f) * zoom) * (if (dims >= 2) 0.84f else if (dims == 1) 0.9f else 1f)
+        val dimK = if (dims >= 2) 0.84f else if (dims == 1) 0.9f else 1f
+        val s0 = when {
+            ortho -> min(w / (ext * 1.3f), h / (maxH * 2.5f)) * zoom * dimK
+            axo -> min(w, h) / (sqrt(2f * ext * ext + maxH * maxH) * 1.1f) * zoom * dimK
+            else -> min(w, h) / (ext * 1.6f) * zoom * dimK
+        }
         val f = s0 * dist
+        // vue intérieure : base de la caméra (x droite, y haut, z profondeur) et distance focale en pixels
+        val eyeZ = if (inside) Camera3D.hauteurYeux(p, cam) else 0f
+        val eX = cam.eyeX; val eY = -cam.eyeY
+        val chd = cos(cam.heading); val shd = sin(cam.heading); val clk = cos(cam.look); val slk = sin(cam.look)
+        val fovF = (min(w, h) / 2f) / tan(0.65f) * zoom
+        fun camSpace(v: FloatArray): FloatArray {
+            val dx = v[0] - eX; val dy = v[1] - eY; val dz = v[2] - eyeZ
+            return floatArrayOf(dx * chd - dy * shd, dx * shd * slk + dy * chd * slk + dz * clk, dx * shd * clk + dy * chd * clk - dz * slk)
+        }
+        fun projCam(q: FloatArray): FloatArray { val d = max(q[2], Camera3D.PROCHE); return floatArrayOf(w / 2 + q[0] * fovF / d, h / 2 - q[1] * fovF / d, q[2]) }
         fun tr(v: FloatArray): FloatArray {
+            if (inside) return projCam(camSpace(v))
             val x = v[0] - cx; val y = v[1] - cy; val z = v[2] - cz
-            val rx = x * cY - y * sY; val ry = x * sY + y * cY
-            val up = z * cP + ry * sP; val dep = ry * cP - z * sP
-            val k = if (ortho) s0 else f / (dist + dep)
+            val rx = x * cY - y * sY - cam.panX; val ry = x * sY + y * cY
+            val up = z * cP + ry * sP - cam.panY; val dep = ry * cP - z * sP
+            val k = if (flat) s0 else f / (dist + dep)
             return floatArrayOf(w / 2 + rx * k, h / 2 - up * k, dep)
         }
         val lx = 0.35f; val ly = -0.5f; val lz = 0.8f
@@ -2476,15 +2604,23 @@ object Render {
         var shadowPath: Path? = null
         val contactPath = Path()
         if (real) {
-            val fl = ArrayList<Face>(buildFaces(p, b))
+            val fl = ArrayList<Face>(buildFaces(p, b, inside, cam.eyeLv))
             groundIdx = fl.indexOfFirst { it.bias == 1000f && it.mat == null }
-            if (!ortho && groundIdx >= 0) {
-                fl[groundIdx] = realGround(fl[groundIdx], cx, cy, cY, sY, cP, sP, -0.01f - cz, dist, ext)
-                shadowPath = castShadows(p, p.viewTo, ::tr, contactPath)
+            if (groundIdx >= 0) {
+                if (inside) fl[groundIdx] = worldGround(fl[groundIdx], eX, eY, 150f)
+                else if (axo) fl[groundIdx] = worldGround(fl[groundIdx], cx, cy, 400f)
+                else if (!ortho) fl[groundIdx] = realGround(fl[groundIdx], cx, cy, cY, sY, cP, sP, -0.01f - cz, dist, ext)
+                if (!ortho && !inside && !night && !draft) shadowPath = castShadows(p, p.viewTo, ::tr, contactPath)
             }
             faces = fl
             // ciel, avec l'horizon à sa vraie place (façades : ligne du sol)
-            if (!ortho) {
+            if (inside) {
+                val yH = (h / 2 - fovF * tan(cam.look)).coerceIn(1f, h)
+                c.drawRect(0f, 0f, w, yH, Paint().apply { shader = LinearGradient(0f, 0f, 0f, yH, SKY_TOP, SKY_HORIZON, Shader.TileMode.CLAMP) })
+                c.drawRect(0f, yH, w, h, Paint().apply { shader = LinearGradient(0f, yH, 0f, yH + 90f, SKY_HORIZON, FOG_GROUND, Shader.TileMode.CLAMP) })
+            } else if (axo) {
+                c.drawRect(0f, 0f, w, h, Paint().apply { shader = LinearGradient(0f, 0f, 0f, h, SKY_TOP, SKY_HORIZON, Shader.TileMode.CLAMP) })
+            } else if (!ortho) {
                 val yH = (h / 2 - f * tan(pitch)).coerceIn(1f, h)
                 c.drawRect(0f, 0f, w, yH, Paint().apply { shader = LinearGradient(0f, 0f, 0f, yH, SKY_TOP, SKY_HORIZON, Shader.TileMode.CLAMP) })
                 c.drawRect(0f, yH, w, h, Paint().apply { shader = LinearGradient(0f, yH, 0f, yH + 90f, SKY_HORIZON, FOG_GROUND, Shader.TileMode.CLAMP) })
@@ -2493,21 +2629,73 @@ object Render {
                 c.drawRect(0f, 0f, w, yG, Paint().apply { shader = LinearGradient(0f, 0f, 0f, yG, SKY_TOP, SKY_HORIZON, Shader.TileMode.CLAMP) })
                 c.drawRect(0f, yG, w, h, Paint().apply { shader = LinearGradient(0f, yG, 0f, h, 0xFF7DAE5A.toInt(), 0xFF4E7F3C.toInt(), Shader.TileMode.CLAMP) })
             }
-        } else faces = buildFaces(p, b)
+        } else faces = buildFaces(p, b, inside, cam.eyeLv)
         val nF = faces.size
         val tp = ArrayList<List<FloatArray>>(nF)
         val rp = ArrayList<List<FloatArray>>(nF)
         val keys = FloatArray(nF)
+        val gone = BooleanArray(nF)
+        // vue intérieure : pour les faces texturées, quatre points de la partie visible avec leur place dans la texture
+        val texSrc = arrayOfNulls<FloatArray>(nF); val texDst = arrayOfNulls<FloatArray>(nF)
+        // plafond de l'étage où l'on se trouve : plan sous le plancher de l'étage du dessus
+        val zCeil = (cam.eyeLv + 1) * p.floorH
         for ((i, fc) in faces.withIndex()) {
-            val pts = fc.v.map { tr(it) }
-            tp.add(pts)
-            val mp = fc.map
-            val ref = if (mp != null) mp.map { tr(it) } else pts
-            rp.add(ref)
-            keys[i] = ref.map { it[2] }.average().toFloat() + fc.bias
+            if (!inside) {
+                val pts = fc.v.map { tr(it) }
+                tp.add(pts)
+                val mp = fc.map
+                val ref = if (mp != null) mp.map { tr(it) } else pts
+                rp.add(ref)
+                keys[i] = ref.map { it[2] }.average().toFloat() + fc.bias
+                continue
+            }
+            val vis3 = clipView(fc.v.map { camSpace(it) }, fovF, w, h)
+            if (vis3.size < 3) { gone[i] = true; tp.add(emptyList()); rp.add(emptyList()); continue }
+            val pts = vis3.map { projCam(it) }
+            tp.add(pts); rp.add(pts)
+            var dsum = 0f; for (q in vis3) dsum += q[2]
+            keys[i] = dsum / vis3.size + fc.bias
+            // ce qui se trouve au-dessus du plafond est caché par lui : on le dessine d'abord (derrière), puis le plafond lui-même, puis le reste
+            run {
+                var zs = 0f; var zmn = Float.MAX_VALUE; var zmx = -Float.MAX_VALUE
+                for (v in fc.v) { zs += v[2]; zmn = min(zmn, v[2]); zmx = max(zmx, v[2]) }
+                val zm = zs / fc.v.size
+                if (zmx - zmn < 0.01f && abs(zm - zCeil) < 0.025f) keys[i] += 2500f
+                else if (zmn >= zCeil - 0.01f) keys[i] += 3000f
+            }
+            val m = fc.mat; val uv = fc.uv
+            if (m != null && uv != null && !fc.solid && !draft) {
+                val src3 = fc.map ?: fc.v
+                if (src3.size <= 4 && uv.size >= 2 * src3.size) {
+                    val withUv = src3.mapIndexed { k, v -> val q = camSpace(v); floatArrayOf(q[0], q[1], q[2], uv[2 * k], uv[2 * k + 1]) }
+                    var tq = clipView(withUv, fovF, w, h)
+                    if (tq.size >= 3) {
+                        if (tq.size == 3) tq = tq + listOf(FloatArray(5) { j -> (tq[0][j] + tq[1][j] + tq[2][j]) / 3f })
+                        val sc = tq.map { projCam(it) }
+                        var pick = (0 until min(4, tq.size)).toList()
+                        if (tq.size > 4) {
+                            var bestA = -1f
+                            for (skip in tq.indices) {
+                                val ids = tq.indices.filter { it != skip }
+                                if (ids.size != 4) continue
+                                var a = 0f
+                                for (k in 0 until 4) { val s1 = sc[ids[k]]; val s2 = sc[ids[(k + 1) % 4]]; a += s1[0] * s2[1] - s2[0] * s1[1] }
+                                if (abs(a) > bestA) { bestA = abs(a); pick = ids }
+                            }
+                        }
+                        val kk = Textures.S / m.tileM
+                        texSrc[i] = FloatArray(8) { tq[pick[it / 2]][3 + it % 2] * kk }
+                        texDst[i] = FloatArray(8) { sc[pick[it / 2]][it % 2] }
+                    }
+                }
+            }
         }
-        // le toit est dessiné après tout le reste (son ordre interne est conservé)
+        // le toit est dessiné après tout le reste (son ordre interne est conservé) ; vu de l'intérieur, il est derrière
         run {
+            if (inside) {
+                for ((i, fc) in faces.withIndex()) if (fc.late) keys[i] += 500f
+                return@run
+            }
             var mnOther = Float.MAX_VALUE; var mxLate = -Float.MAX_VALUE; var anyLate = false
             for ((i, fc) in faces.withIndex()) {
                 if (fc.late) { anyLate = true; mxLate = max(mxLate, keys[i]) }
@@ -2521,10 +2709,16 @@ object Render {
         // les éléments extérieurs (encadrements…) ne se dessinent que si la caméra est de leur côté
         val hidden = BooleanArray(nF)
         for ((i, fc) in faces.withIndex()) {
+            if (gone[i]) { hidden[i] = true; continue }
             val od = fc.outDir ?: continue
             var ax = 0f; var ay = 0f; var az = 0f
             for (v in fc.v) { ax += v[0]; ay += v[1]; az += v[2] }
             val nv = fc.v.size.toFloat(); ax /= nv; ay /= nv; az /= nv
+            if (inside) {
+                // vu de l'intérieur : l'extérieur d'un mur est invisible si la caméra est du côté intérieur
+                if (od[0] * (eX - ax) + od[1] * (eY - ay) + od[2] * (eyeZ - az) <= 0f) hidden[i] = true
+                continue
+            }
             val d0 = tr(floatArrayOf(ax, ay, az))[2]; val d1 = tr(floatArrayOf(ax + od[0], ay + od[1], az + od[2]))[2]
             if (d1 > d0 + 1e-4f) hidden[i] = true
         }
@@ -2535,7 +2729,7 @@ object Render {
             if (hidden[i]) continue
             val af = fc.after ?: continue
             var mn = Float.MAX_VALUE
-            for (j in af) mn = min(mn, keys[j])
+            for (j in af) if (!gone[j]) mn = min(mn, keys[j])
             if (mn < Float.MAX_VALUE) keys[i] = min(keys[i], mn - 0.001f)
         }
         val order = faces.indices.sortedByDescending { keys[it] }
@@ -2544,13 +2738,23 @@ object Render {
         fun polyPath(pts: List<FloatArray>) = Path().apply {
             moveTo(pts[0][0], pts[0][1]); for (i in 1 until pts.size) lineTo(pts[i][0], pts[i][1]); close()
         }
+        /** contour projeté d'une liste de points 3D ; vue intérieure : après découpe (null si rien n'est visible) */
+        fun outline(v3: List<FloatArray>): List<FloatArray>? {
+            if (!inside) return v3.map { tr(it) }
+            val q = clipView(v3.map { camSpace(it) }, fovF, w, h)
+            return if (q.size < 3) null else q.map { projCam(it) }
+        }
         fun clipFor(fc: Face): Path? {
             val ca = fc.clipA ?: return null
             val cb = fc.clipB ?: return null
             clipCache[ca]?.let { return it }
-            val ta = ca.map { tr(it) }; val tb = cb.map { tr(it) }
-            val da = ta.map { it[2] }.average(); val db = tb.map { it[2] }.average()
-            val pa = polyPath(if (da <= db) ta else tb)
+            val ta = outline(ca); val tb = outline(cb)
+            val pa = when {
+                ta == null && tb == null -> Path()
+                ta == null -> polyPath(tb!!)
+                tb == null -> polyPath(ta)
+                else -> polyPath(if (ta.map { it[2] }.average() <= tb.map { it[2] }.average()) ta else tb)
+            }
             clipCache[ca] = pa
             return pa
         }
@@ -2566,9 +2770,20 @@ object Render {
             val nl = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-6f)
             nx /= nl; ny /= nl; nz /= nl
             val shR: Float; val shG: Float; val shB: Float
+            // la nuit, les lampes et les vitres éclairées de l'intérieur brillent d'elles-mêmes
+            val lampe = lampsOn && fc.mat == null && fc.color == LAMP_COLOR
+            val vitre = lampsOn && fc.mat == null && (fc.color == GLASS_DAY || fc.color == GLASS_MODERN)
             if (real) {
-                if (nx * vfx + ny * vfy + nz * vfz > 0f) { nx = -nx; ny = -ny; nz = -nz }
+                val away = if (inside) {
+                    var gx = 0f; var gy = 0f; var gz = 0f
+                    for (v in fc.v) { gx += v[0]; gy += v[1]; gz += v[2] }
+                    val nv = fc.v.size.toFloat()
+                    nx * (gx / nv - eX) + ny * (gy / nv - eY) + nz * (gz / nv - eyeZ) > 0f
+                } else nx * vfx + ny * vfy + nz * vfz > 0f
+                if (away) { nx = -nx; ny = -ny; nz = -nz }
                 lightInto(lt, nx, ny, nz)
+                // dans une pièce, la lumière se réfléchit sur les murs et le sol : le plafond reste clair (de jour)
+                if (inside && !night && nz < -0.5f) { lt[0] = max(lt[0], 0.80f); lt[1] = max(lt[1], 0.79f); lt[2] = max(lt[2], 0.76f) }
                 // le verre et les voiles ne prennent que la moitié de l'ombrage
                 val soft = fc.mat == null && Color.alpha(fc.color) < 255
                 shR = if (soft) 0.5f + 0.5f * lt[0] else lt[0]; shG = if (soft) 0.5f + 0.5f * lt[1] else lt[1]; shB = if (soft) 0.5f + 0.5f * lt[2] else lt[2]
@@ -2580,7 +2795,7 @@ object Render {
             if (fc.holes.isNotEmpty()) {
                 path.fillType = Path.FillType.EVEN_ODD
                 for (hl in fc.holes) {
-                    val hp = hl.map { tr(it) }
+                    val hp = outline(hl) ?: continue
                     path.moveTo(hp[0][0], hp[0][1]); for (k in 1 until hp.size) path.lineTo(hp[k][0], hp[k][1]); path.close()
                 }
             }
@@ -2589,11 +2804,15 @@ object Render {
             val m = fc.mat; val uv = fc.uv
             val opaque = m != null || Color.alpha(fc.color) == 255
             var drawn = false
-            if (m != null && uv != null && !fc.solid && ref.size <= 4 && uv.size >= 2 * ref.size) {
-                val n = ref.size
-                val k = Textures.S / m.tileM
-                val src = FloatArray(2 * n) { uv[it] * k }
-                val dst = FloatArray(2 * n) { ref[it / 2][it % 2] }
+            if (m != null && uv != null && !fc.solid && !draft && (inside && texSrc[i] != null || !inside && ref.size <= 4 && uv.size >= 2 * ref.size)) {
+                val src: FloatArray; val dst: FloatArray; val n: Int
+                if (inside) { src = texSrc[i]!!; dst = texDst[i]!!; n = 4 }
+                else {
+                    n = ref.size
+                    val k = Textures.S / m.tileM
+                    src = FloatArray(2 * n) { uv[it] * k }
+                    dst = FloatArray(2 * n) { ref[it / 2][it % 2] }
+                }
                 val mx = Matrix()
                 if (mx.setPolyToPoly(src, 0, dst, 0, n)) {
                     val shader = BitmapShader(Textures.get(m), Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
@@ -2611,40 +2830,45 @@ object Render {
                 }
             }
             if (!drawn) {
-                val base = if (m != null) m.base else fc.color
+                val base = if (m != null) m.base else if (vitre) GLASS_LIT else fc.color
                 val tn = if (m != null) fc.tint else -1
+                val qr = if (lampe || vitre) 1f else shR; val qg = if (lampe || vitre) 1f else shG; val qb = if (lampe || vitre) 1f else shB
                 val col = Color.argb(
                     if (m != null) 255 else Color.alpha(base),
-                    (Color.red(base) * shR * Color.red(tn) / 255f).toInt().coerceIn(0, 255),
-                    (Color.green(base) * shG * Color.green(tn) / 255f).toInt().coerceIn(0, 255),
-                    (Color.blue(base) * shB * Color.blue(tn) / 255f).toInt().coerceIn(0, 255))
+                    (Color.red(base) * qr * Color.red(tn) / 255f).toInt().coerceIn(0, 255),
+                    (Color.green(base) * qg * Color.green(tn) / 255f).toInt().coerceIn(0, 255),
+                    (Color.blue(base) * qb * Color.blue(tn) / 255f).toInt().coerceIn(0, 255))
                 val pt = paint(col, if (opaque) Paint.Style.FILL_AND_STROKE else Paint.Style.FILL, 0.8f)
                 pt.strokeJoin = Paint.Join.ROUND
                 c.drawPath(path, pt)
             }
             if (!fc.noEdge) c.drawPath(path, edge)
             if (cp != null) c.restore()
-            if (real && !ortho && i == groundIdx) {
-                // sur le sol : ombres portées, puis brume qui fond l'herbe dans l'horizon (le sol percé du sous-sol reste percé)
+            if (real && !ortho && !inside && i == groundIdx) {
+                // sur le sol : ombres portées, puis (en perspective) brume qui fond l'herbe dans l'horizon (le sol percé du sous-sol reste percé)
                 c.save(); c.clipPath(path)
                 c.drawPath(contactPath, paint(0x30101C34, Paint.Style.FILL))
                 shadowPath?.let { c.drawPath(it, paint(0x55101C34, Paint.Style.FILL)) }
-                val yF = pts[2][1]
-                val y1 = yF + max(90f, (h - yF) * 0.28f)
-                if (yF < h) c.drawRect(0f, 0f, w, y1, Paint().apply { shader = LinearGradient(0f, yF, 0f, y1, FOG_GROUND, 0x00C4D9C6, Shader.TileMode.CLAMP) })
+                if (!axo) {
+                    val yF = pts[2][1]
+                    val y1 = yF + max(90f, (h - yF) * 0.28f)
+                    if (yF < h) c.drawRect(0f, 0f, w, y1, Paint().apply { shader = LinearGradient(0f, yF, 0f, y1, FOG_GROUND, FOG_GROUND and 0x00FFFFFF, Shader.TileMode.CLAMP) })
+                }
                 c.restore()
             }
         }
-        if (texts && !ortho && p.texts.isNotEmpty()) {
-            drawTexts3d(c, p, w, h, faces, tp, hidden, f, dist, { pts -> polyPath(pts) }) { v -> tr(v) }
+        // textes, piquets, axes : en projection parallèle on les dessine avec une perspective très lointaine (échelle constante)
+        val fx = if (axo) s0 * 1e6f else f; val dx = if (axo) 1e6f else dist
+        if (texts && !ortho && !inside && p.texts.isNotEmpty()) {
+            drawTexts3d(c, p, w, h, faces, tp, hidden, fx, dx, { pts -> polyPath(pts) }) { v -> tr(v) }
         }
-        if (pegs && !ortho && p.pegs.isNotEmpty()) {
-            drawPegs3d(c, p, w, h, f, dist) { v -> tr(v) }
+        if (pegs && !ortho && !inside && p.pegs.isNotEmpty()) {
+            drawPegs3d(c, p, w, h, fx, dx) { v -> tr(v) }
         }
-        if (pegs && !ortho && p.axes.isNotEmpty()) {
-            drawAxes3d(c, p, w, h, f, dist) { v -> tr(v) }
+        if (pegs && !ortho && !inside && p.axes.isNotEmpty()) {
+            drawAxes3d(c, p, w, h, fx, dx) { v -> tr(v) }
         }
-        if (dims > 0 && vis.isNotEmpty()) drawDims3d(c, p, vis, dims, w, h, zBot, zTop) { v -> tr(v) }
+        if (dims > 0 && !inside && vis.isNotEmpty()) drawDims3d(c, p, vis, dims, w, h, zBot, zTop) { v -> tr(v) }
     }
 
     /** Axes en 3D : une ligne d'axe tracée au sol, avec une perche et une bulle lettrée à chaque bout. */

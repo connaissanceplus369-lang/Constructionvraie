@@ -11,7 +11,7 @@ enum class Ico {
     SELECT, MOVE, PAN, ERASE, WALL, COLUMN, SLAB, DOOR, WINDOW, STAIR, ENTRY, SURFACE, DECO, TEXT, PEG,
     IMAGE, UNDO, TRASH, SAVE, EXPORT, FOLDER, PLAN2D, CUBE, FACADE, ROOF,
     ZOOM_IN, ZOOM_OUT, FIT, PLUS, MINUS, CHECK, SCAN, FLIP, COPY, CLOSE, LEVELS, RULER, REDO, MORE, FULL, ARROW, CHEV,
-    EDIT, TRANSFORM, DRAW, TRIM, GRID, BEAM, RAIL, BALCONY, TERRACE, CEILING, SHAPES, DOC, CALQUES, LOCK
+    EDIT, TRANSFORM, DRAW, TRIM, GRID, BEAM, RAIL, BALCONY, TERRACE, CEILING, SHAPES, DOC, CALQUES, LOCK, SUN
 }
 
 object Icons {
@@ -262,6 +262,15 @@ object Icons {
                 // trois feuilles superposées
                 poly(true, true, 12f, 3.5f, 21f, 8f, 12f, 12.5f, 3f, 8f)
                 poly(false, false, 3f, 12f, 12f, 16.5f, 21f, 12f); poly(false, false, 3f, 16f, 12f, 20.5f, 21f, 16f)
+            }
+            Ico.SUN -> {
+                // un soleil : disque et huit rayons
+                circle(12f, 12f, 4.2f, true)
+                for (k in 0 until 8) {
+                    val a = k * Math.PI / 4
+                    val ca = Math.cos(a).toFloat(); val sa = Math.sin(a).toFloat()
+                    line(12f + ca * 7f, 12f + sa * 7f, 12f + ca * 10f, 12f + sa * 10f)
+                }
             }
             Ico.LOCK -> {
                 // un cadenas

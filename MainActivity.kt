@@ -2008,9 +2008,11 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
     var formeSlab by remember { mutableStateOf(Forme.RECT) }
     val forme = if (tool == Tool.SLAB || tool == Tool.SURFACE) formeSlab else formeWall
     val onForme: (Forme) -> Unit = { f -> if (tool == Tool.SLAB || tool == Tool.SURFACE) { formeSlab = f } else { formeWall = f } }
-    var yaw by remember { mutableFloatStateOf(0.6f) }
-    var pitch by remember { mutableFloatStateOf(0.5f) }
-    var zoom by remember { mutableFloatStateOf(1f) }
+    var cam by remember { mutableStateOf(Cam3D()) }          // caméra de la vue 3D (perspective, axonométrique ou intérieur)
+    var roofCam by remember { mutableStateOf(Cam3D()) }      // caméra de l'onglet Toit
+    var moving by remember { mutableStateOf(false) }         // un geste est en cours : la 3D se simplifie pour rester fluide
+    var moveTick by remember { mutableIntStateOf(0) }
+    var lum3d by remember { mutableStateOf(false) }          // panneau de lumière ouvert
     var facade by remember { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
@@ -2025,11 +2027,20 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
     var dims3d by remember { mutableIntStateOf(0) }         // mesures en 3D : 0 aucune, 1 principales, 2 avec le détail des murs
     var set3d by remember { mutableStateOf(false) }
     var roofOpen by remember { mutableStateOf(true) }
-    val orbit: (Offset, Float) -> Unit = { pan, z ->
-        yaw += pan.x * 0.01f
-        pitch = (pitch + pan.y * 0.01f).coerceIn(0.05f, 1.5f)
-        zoom = (zoom * z).coerceIn(0.3f, 5f)
+    // un doigt : tourner autour de la maison (ou regarder autour de soi) ; deux doigts : zoomer et déplacer la caméra (ou marcher)
+    val gesture3d: (Int, Offset, Float, IntSize) -> Unit = { n, pan, z, sz ->
+        moving = true; moveTick++
+        cam = if (n >= 2) {
+            val zc = Camera3D.orbite(cam, 0f, 0f, z)
+            if (cam.mode == ViewMode.INSIDE) Camera3D.marcher(project, zc, -pan.y * 0.012f, pan.x * 0.012f)
+            else Camera3D.deplacer(project, zc, pan.x, pan.y, sz.width.toFloat(), sz.height.toFloat())
+        } else Camera3D.orbite(cam, pan.x, pan.y, 1f)
     }
+    val gestureRoof: (Int, Offset, Float, IntSize) -> Unit = { _, pan, z, _ ->
+        moving = true; moveTick++
+        roofCam = Camera3D.orbite(roofCam, pan.x, pan.y, z)
+    }
+    LaunchedEffect(moveTick) { if (moveTick > 0) { delay(250L); moving = false } }
     fun toast(ok: Boolean, dest: String) =
         Toast.makeText(ctx, if (ok) "Enregistré : $dest" else "Échec de l'enregistrement", Toast.LENGTH_LONG).show()
 
@@ -2073,7 +2084,7 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                             toast(lvs.all { k -> Export.savePng(ctx, Export.planBitmap(project, k, lvs.size > 1), if (lvs.size > 1) "plan2d_niveau$k" else "plan2d", projName) }, imgDir)
                         })
                         DropdownMenuItem(text = { Text("Plan 2D (PDF)") }, onClick = {
-                            menu = false; toast(Export.savePdf(ctx, project, yaw, pitch, zoom, projName, true), docDir)
+                            menu = false; toast(Export.savePdf(ctx, project, cam, projName, true), docDir)
                         })
                         DropdownMenuItem(text = { Text("Dossier du plan (PDF)") }, onClick = {
                             menu = false
@@ -2082,14 +2093,14 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                             toast(ok, docDir)
                         })
                         DropdownMenuItem(text = { Text("Vue 3D (image)") }, onClick = {
-                            menu = false; toast(Export.savePng(ctx, Export.view3dBitmap(project, yaw, pitch, zoom, dims3d, texts3d, pegs3d), "vue3d", projName), imgDir)
+                            menu = false; toast(Export.savePng(ctx, Export.view3dBitmap(project, cam, dims3d, texts3d, pegs3d), "vue3d", projName), imgDir)
                         })
                         DropdownMenuItem(text = { Text("4 façades (images)") }, onClick = {
                             menu = false
                             toast(FACADES.all { (n, a) -> Export.savePng(ctx, Export.facadeBitmap(project, n, a), "facade_$n", projName) }, imgDir)
                         })
                         DropdownMenuItem(text = { Text("Projet complet (PDF)") }, onClick = {
-                            menu = false; toast(Export.savePdf(ctx, project, yaw, pitch, zoom, projName), docDir)
+                            menu = false; toast(Export.savePdf(ctx, project, cam, projName), docDir)
                         })
                         DropdownMenuItem(text = { Text("Copie de sauvegarde du plan") }, onClick = {
                             menu = false; toast(Export.saveJson(ctx, project, projName), docDir)
@@ -2132,20 +2143,38 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
             when (tab) {
                 0 -> PlanEditor(project, tool, forme, pickMode, full, { t -> tool = t; pickMode = true; if (t != Tool.MEASURE) project.clearMeasures() }) { full = !full }
                 1 -> Box(Modifier.fillMaxSize()) {
-                    Scene(project, yaw, pitch, zoom, false, Modifier.fillMaxSize(), orbit, dims3d, texts3d, pegs3d, real3d)
+                    Scene(project, cam, Modifier.fillMaxSize(), gesture3d, dims3d, texts3d, pegs3d, real3d, moving)
+                    val inside = cam.mode == ViewMode.INSIDE
                     Column(Modifier.align(Alignment.TopStart).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FloatChip(Ico.RULER, "Mesures", dims3d > 0) { dims3d = if (dims3d == 0) 1 else 0 }
-                            if (dims3d > 0) FloatChip(null, "Détail des murs", dims3d == 2) { dims3d = if (dims3d == 2) 1 else 2 }
-                            FloatChip(Ico.CUBE, "Réglages", set3d) { set3d = !set3d }
-                            FloatChip(null, "Réaliste", real3d) { real3d = !real3d; Render.realistic = real3d }
+                        ModeBar(cam.mode) { m ->
+                            when (m) {
+                                ViewMode.INSIDE -> {
+                                    val vis = Camera3D.etagesVisitables(project)
+                                    if (vis.isEmpty()) Toast.makeText(ctx, "Dessinez d'abord des murs pour visiter la maison", Toast.LENGTH_LONG).show()
+                                    else {
+                                        val lv = if (project.level in vis) project.level else (vis.firstOrNull { it >= 0 } ?: vis.first())
+                                        if (project.viewTo < lv) project.viewTo = 99
+                                        cam = Camera3D.entrer(project, lv, cam)
+                                    }
+                                }
+                                ViewMode.AXO -> cam = cam.copy(mode = ViewMode.AXO, pitch = maxOf(cam.pitch, 0.2f))
+                                else -> cam = cam.copy(mode = ViewMode.PERSP)
+                            }
                         }
-                        if (project.texts.any { it.show != 1 }) FloatChip(Ico.TEXT, "Textes", texts3d) { texts3d = !texts3d }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (!inside) FloatChip(Ico.RULER, "Mesures", dims3d > 0) { dims3d = if (dims3d == 0) 1 else 0 }
+                            if (!inside && dims3d > 0) FloatChip(null, "Détail des murs", dims3d == 2) { dims3d = if (dims3d == 2) 1 else 2 }
+                            FloatChip(Ico.CUBE, "Réglages", set3d) { set3d = !set3d; if (set3d) lum3d = false }
+                            FloatChip(Ico.SUN, "Lumière", lum3d) { lum3d = !lum3d; if (lum3d) set3d = false }
+                        }
+                        if (!inside && project.texts.any { it.show != 1 }) FloatChip(Ico.TEXT, "Textes", texts3d) { texts3d = !texts3d }
                         if (project.slabs.any { it.sub == SlabSub.PLAFOND }) FloatChip(Ico.CEILING, "Plafonds", ceil3d) { ceil3d = !ceil3d; Render.ceilings = ceil3d }
-                        if (project.pegs.isNotEmpty() || project.axes.isNotEmpty()) {
+                        if (!inside && (project.pegs.isNotEmpty() || project.axes.isNotEmpty())) {
                             val lab = if (project.axes.isEmpty()) "Piquets" else if (project.pegs.isEmpty()) "Axes" else "Piquets et axes"
                             FloatChip(Ico.PEG, lab, pegs3d) { pegs3d = !pegs3d }
                         }
+                        if (inside) InfoPill("Un doigt : regarder · deux doigts : marcher", 0xCC0D2A6B)
+                        if (lum3d) LumierePanel(real3d) { real3d = it; Render.realistic = it }
                         if (set3d) {
                             Column(Modifier.widthIn(max = 340.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xF5FFFFFF)).padding(10.dp)) {
                                 Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2170,15 +2199,41 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                             }
                         }
                     }
+                    // revenir à la vue de départ
+                    Box(Modifier.align(Alignment.CenterEnd).padding(end = 8.dp)) {
+                        RoundIcon(Ico.FULL, 38.dp) {
+                            cam = if (inside) Camera3D.entrer(project, cam.eyeLv, cam) else Camera3D.coin(cam)
+                        }
+                    }
+                    if (inside) {
+                        val lvs = Camera3D.etagesVisitables(project)
+                        // les niveaux défilent sur le côté : ils ne passent jamais sous les commandes de marche
+                        if (lvs.size > 1) Row(
+                            Modifier.align(Alignment.BottomStart).padding(8.dp).widthIn(max = 184.dp).horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            lvs.forEach { k -> FloatChip(null, levelName(k), cam.eyeLv == k) { if (project.viewTo < k) project.viewTo = 99; cam = Camera3D.etage(project, cam, k) } }
+                        }
+                        Box(Modifier.align(Alignment.BottomEnd).padding(10.dp)) {
+                            WalkPad(
+                                { cam = Camera3D.marcher(project, cam, 0.5f, 0f) }, { cam = Camera3D.marcher(project, cam, -0.5f, 0f) },
+                                { cam = cam.copy(heading = cam.heading - 0.26f) }, { cam = cam.copy(heading = cam.heading + 0.26f) }
+                            )
+                        }
+                    } else {
+                        PresetBar(Modifier.align(Alignment.BottomStart).padding(8.dp)) { i ->
+                            cam = when (i) { 0 -> Camera3D.coin(cam); 1 -> Camera3D.dessus(cam); else -> Camera3D.face(cam, i - 2) }
+                        }
+                    }
                 }
                 2 -> Column(Modifier.fillMaxSize()) {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FACADES.forEachIndexed { i, f -> Chip("Façade " + f.first, facade == i) { facade = i } }
                     }
-                    Scene(project, FACADES[facade].second, 0f, 1f, true, Modifier.weight(1f).fillMaxWidth())
+                    Scene(project, Cam3D(ViewMode.FACADE, FACADES[facade].second, 0f, 1f), Modifier.weight(1f).fillMaxWidth())
                 }
                 3 -> Column(Modifier.fillMaxSize()) {
-                    Scene(project, yaw, pitch, zoom, false, Modifier.weight(1f).fillMaxWidth(), orbit)
+                    Scene(project, roofCam, Modifier.weight(1f).fillMaxWidth(), gestureRoof, 0, true, true, Render.realistic, moving)
                     Row(
                         Modifier.fillMaxWidth().background(Color(0xFFEEF1F6)).padding(horizontal = 10.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -2211,11 +2266,36 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
     project.regleDialog?.let { RegleDialog(project, it) }
 }
 
+/**
+ * La vue 3D. Un doigt : onGesture(1, déplacement, 1) ; deux doigts : onGesture(2, déplacement du centre, rapport de zoom). draft : image simplifiée pendant un geste.
+ */
 @Composable
-fun Scene(p: Project, yaw: Float, pitch: Float, zoom: Float, ortho: Boolean, modifier: Modifier, onGesture: (Offset, Float) -> Unit = { _, _ -> }, dims: Int = 0, texts: Boolean = true, pegs: Boolean = true, real: Boolean = Render.realistic) {
-    Canvas(modifier.clipToBounds().pointerInput(Unit) { detectTransformGestures { _, pan, z, _ -> onGesture(pan, z) } }) {
+fun Scene(
+    p: Project, cam: Cam3D, modifier: Modifier, onGesture: (Int, Offset, Float, IntSize) -> Unit = { _, _, _, _ -> },
+    dims: Int = 0, texts: Boolean = true, pegs: Boolean = true, real: Boolean = Render.realistic, draft: Boolean = false
+) {
+    var box by remember { mutableStateOf(IntSize.Zero) }
+    val gestureNow by rememberUpdatedState(onGesture)
+    Canvas(
+        modifier.clipToBounds().onSizeChanged { box = it }.pointerInput(Unit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                do {
+                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                    val n = ev.changes.count { it.pressed }
+                    if (n >= 1) {
+                        val pan = ev.calculatePan(); val z = ev.calculateZoom()
+                        if (z != 1f || pan != Offset.Zero) gestureNow(n, pan, z, box)
+                        ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                    }
+                } while (ev.changes.any { it.pressed })
+            }
+        }
+    ) {
         Render.realistic = real
-        drawIntoCanvas { Render.view3d(it.nativeCanvas, p, size.width, size.height, yaw, pitch, zoom, ortho, dims, texts, pegs) }
+        Render.draft = draft
+        drawIntoCanvas { Render.view3d(it.nativeCanvas, p, size.width, size.height, cam, dims, texts, pegs) }
+        Render.draft = false
     }
 }
 
