@@ -11,7 +11,9 @@ object Render {
     private fun dark(c: Int, f: Float) = Color.rgb((Color.red(c) * f).toInt(), (Color.green(c) * f).toInt(), (Color.blue(c) * f).toInt())
 
     fun fitPlan(p: Project, w: Float, h: Float): Triple<Float, Float, Float> {
-        val b = p.bounds()
+        val b0 = p.bounds()
+        // pendant la retouche du terrain, l'écran montre tout le terrain
+        val b = if (p.terrain.on && p.terrainEdit) floatArrayOf(min(b0[0], p.terrain.x0), min(b0[1], p.terrain.y0), max(b0[2], p.terrain.x1), max(b0[3], p.terrain.y1)) else b0
         val bw = (b[2] - b[0]).coerceAtLeast(1f); val bh = (b[3] - b[1]).coerceAtLeast(1f)
         val m = min(w, h) * 0.12f
         val s = min((w - 2 * m) / bw, (h - 2 * m) / bh)
@@ -112,19 +114,25 @@ object Render {
                 if (col.round) c.drawOval(r, gp) else c.drawRect(r, gp)
             }
         }
+        // terrain en relief : courbes de niveau, plateforme, et (outil Terrain) le maillage avec son dégradé de hauteurs
+        if (p.terrain.on && on(Calque.TERRAIN) && (lvl <= 0 || p.terrainEdit)) drawTerrain2d(c, p, u, p.terrainEdit && showHidden, ::sx, ::sy)
         val slabTags = ArrayList<RectF>()                                   // étiquettes de dalles : les cotes de murs les contournent
+        class FondLbl(val x: Float, val y: Float, val ang: Float, val txt: String, val room: Float)
+        val fondLbls = ArrayList<FondLbl>()                                 // étiquettes de semelles : écrites par-dessus les murs
         for (sl in p.slabs) {
-            if (sl.lv != lvl || !on(Calque.DALLES)) continue
+            if (sl.lv != lvl || !on(slabCalque(sl))) continue
             if (sl.pts.size < 3) continue
             val path = Path().apply {
                 sl.pts.forEachIndexed { i, pt -> if (i == 0) moveTo(sx(pt.first), sy(pt.second)) else lineTo(sx(pt.first), sy(pt.second)) }
                 close()
             }
-            val bc = sl.mat.base
+            val fond = sl.sub == SlabSub.FONDATION
+            val bc = if (fond) 0xFFA1887F.toInt() else sl.mat.base
             val ceiling = sl.sub == SlabSub.PLAFOND
-            c.drawPath(path, paint(Color.argb(if (sl.name != "Dalle") 200 else if (ceiling) 45 else 110, Color.red(bc), Color.green(bc), Color.blue(bc))))
-            c.drawPath(path, paint(if (ceiling) 0xFF90A4AE.toInt() else 0xFF607D8B.toInt(), Paint.Style.STROKE, 2f * u).apply {
+            c.drawPath(path, paint(Color.argb(if (fond) 85 else if (sl.name != "Dalle") 200 else if (ceiling) 45 else 110, Color.red(bc), Color.green(bc), Color.blue(bc))))
+            c.drawPath(path, paint(if (fond) 0xFF6D4C41.toInt() else if (ceiling) 0xFF90A4AE.toInt() else 0xFF607D8B.toInt(), Paint.Style.STROKE, 2f * u).apply {
                 if (ceiling) pathEffect = DashPathEffect(floatArrayOf(4f * u, 6f * u), 0f)
+                if (fond) pathEffect = DashPathEffect(floatArrayOf(11f * u, 6f * u), 0f)
             })
             // garde-corps du balcon : un trait épais sur chaque côté libre, avec un poteau à chaque bout
             if (sl.rail > 0f) {
@@ -137,6 +145,22 @@ object Render {
             }
             if (Sel.S(sl.id) in sels) c.drawPath(path, hi)
             val mx = sl.pts.map { it.first }.average().toFloat(); val my = sl.pts.map { it.second }.average().toFloat()
+            if (fond) {
+                val r = Fond.rect(sl.pts)
+                var ang = 0f; var room = 1e6f; var ly = my
+                if (r != null) {
+                    val a0 = sl.pts[0]; val a1 = sl.pts[1]; val a2 = sl.pts[2]
+                    val l1 = hypot(a1.first - a0.first, a1.second - a0.second); val l2 = hypot(a2.first - a1.first, a2.second - a1.second)
+                    val d0 = if (l1 >= l2) a0 else a1; val d1 = if (l1 >= l2) a1 else a2
+                    ang = Math.toDegrees(atan2((sy(d1.second) - sy(d0.second)).toDouble(), (sx(d1.first) - sx(d0.first)).toDouble())).toFloat()
+                    if (ang > 90f) ang -= 180f
+                    if (ang < -90f) ang += 180f
+                    room = r.first * s
+                    if (sl.tag == Fond.ISOLEE) ly = my + r.second / 2 + 0.22f
+                }
+                fondLbls.add(FondLbl(mx, ly, ang, Fond.etiquette(sl), room))
+                continue
+            }
             val slTxt = "${if (sl.name == "Dalle") sl.sub.label else sl.name} %.1f m²".format(polyArea(sl.pts))
             c.drawText(slTxt, sx(mx), sy(my), ap)
             val slW = ap.measureText(slTxt) / 2f + 4f
@@ -533,6 +557,19 @@ object Render {
             drawAxes2d(c, p, u, s, sels, { v -> sx(v) }, { v -> sy(v) })
             drawPegs2d(c, p, lvl, u, sels, { v -> sx(v) }, { v -> sy(v) })
         }
+        // étiquettes des semelles : par-dessus les murs et les ouvertures
+        if (fondLbls.isNotEmpty()) {
+            val fp = paint(0xFF4E342E.toInt()).apply { textSize = 15f * u; textAlign = Paint.Align.CENTER }
+            val halo = paint(0xE6FFFFFF.toInt(), Paint.Style.STROKE, 4.5f * u).apply { textSize = fp.textSize; textAlign = Paint.Align.CENTER }
+            for (l in fondLbls) {
+                var txt = l.txt
+                if (fp.measureText(txt) > l.room - 6f * u) txt = txt.substringAfterLast(' ')        // « Semelle 50×40 » devient « 50×40 »
+                if (fp.measureText(txt) > l.room - 6f * u) continue
+                c.save(); c.translate(sx(l.x), sy(l.y)); c.rotate(l.ang)
+                c.drawText(txt, 0f, 5f * u, halo); c.drawText(txt, 0f, 5f * u, fp)
+                c.restore()
+            }
+        }
         drawDraft2d(c, p, u, { v -> sx(v) }, { v -> sy(v) })
     }
 
@@ -543,6 +580,88 @@ object Render {
     }
 
     /** Hachures (hatches = true : sous les murs) ou traits (polylignes et arcs : au-dessus) du niveau affiché. */
+    // ---- terrain en relief sur le plan
+    private var cT: Terrain? = null; private var cE = FloatArray(0); private var cPas = 0f; private var cL: List<Courbe> = emptyList()
+    /** Les courbes de niveau ne se recalculent que si le terrain ou le bâtiment a changé. */
+    private fun courbesCache(t: Terrain, eb: FloatArray, pas: Float): List<Courbe> {
+        if (cT === t && cPas == pas && cE.contentEquals(eb)) return cL
+        cL = t.courbes(pas, eb); cT = t; cE = eb.copyOf(); cPas = pas
+        return cL
+    }
+
+    /** Le pinceau du terrain : un cercle à l'endroit touché, de la taille du rayon réglé. */
+    fun pinceau(c: Canvas, x: Float, y: Float, r: Float) {
+        c.drawCircle(x, y, r, paint(0x331565C0))
+        c.drawCircle(x, y, r, paint(Color.WHITE, Paint.Style.STROKE, 4f))
+        c.drawCircle(x, y, r, paint(0xFF1565C0.toInt(), Paint.Style.STROKE, 2f))
+    }
+
+    private fun pasCourbes(range: Float) = if (range <= 1.5f) 0.25f else if (range <= 4f) 0.5f else if (range <= 10f) 1f else 2f
+
+    private fun fmtCote(z: Float) = if (abs(z) < 0.005f) "0.00" else "%+.2f".format(z)
+
+    /** Couleur de la rampe de hauteurs (bleu = bas, vert, ocre = haut). */
+    private fun rampe(u: Float): Int {
+        val k = u.coerceIn(0f, 1f)
+        val (r, g, b) = if (k < 0.5f) { val q = k * 2f; Triple(66 + (129 - 66) * q, 165 + (199 - 165) * q, 245 + (132 - 245) * q) }
+        else { val q = (k - 0.5f) * 2f; Triple(129 + (215 - 129) * q, 199 + (170 - 199) * q, 132 + (85 - 132) * q) }
+        return Color.rgb(r.toInt(), g.toInt(), b.toInt())
+    }
+
+    private fun drawTerrain2d(c: Canvas, p: Project, u: Float, edit: Boolean, sx: (Float) -> Float, sy: (Float) -> Float) {
+        val t = p.terrain
+        val eb = p.emprise()
+        val fin = t.fini(eb)
+        // limite de la parcelle
+        c.drawRect(RectF(sx(t.x0), sy(t.y0), sx(t.x1), sy(t.y1)), paint(0xFF8D6E63.toInt(), Paint.Style.STROKE, 1.6f * u).apply { pathEffect = DashPathEffect(floatArrayOf(3f * u, 5f * u), 0f) })
+        if (edit) {
+            val (lo, hi) = t.minMax()
+            val span = max(hi - lo, 0.5f)
+            for (j in 0 until t.ny - 1) for (i in 0 until t.nx - 1) {
+                val z = (t.at(i, j) + t.at(i + 1, j) + t.at(i, j + 1) + t.at(i + 1, j + 1)) / 4f
+                val col = rampe((z - lo) / span)
+                c.drawRect(RectF(sx(t.px(i)), sy(t.py(j)), sx(t.px(i + 1)), sy(t.py(j + 1))), paint(Color.argb(105, Color.red(col), Color.green(col), Color.blue(col))))
+            }
+            val dot = paint(0xFF6D4C41.toInt())
+            for (j in 0 until t.ny) for (i in 0 until t.nx) c.drawCircle(sx(t.px(i)), sy(t.py(j)), 2.2f * u, dot)
+        }
+        // plateforme (la zone aplanie sous la maison)
+        val pl = if (t.platform) t.plateau(eb) else null
+        if (pl != null) {
+            val rc = RectF(sx(pl[0]), sy(pl[1]), sx(pl[2]), sy(pl[3]))
+            c.drawRect(rc, paint(0x24FFB300))
+            c.drawRect(rc, paint(0xFFF57C00.toInt(), Paint.Style.STROKE, 2f * u).apply { pathEffect = DashPathEffect(floatArrayOf(12f * u, 6f * u), 0f) })
+            val tp = paint(0xFFE65100.toInt()).apply { textSize = 15f * u; textAlign = Paint.Align.LEFT }
+            c.drawText("Plateforme ${fmtCote(t.platZ)}", rc.left + 6f * u, rc.top + 18f * u, tp)
+        }
+        // courbes de niveau, avec leur cote
+        val (flo, fhi) = t.minMax(fin)
+        val pas = pasCourbes(fhi - flo)
+        val cv = courbesCache(t, eb, pas)
+        if (cv.isNotEmpty()) {
+            val byZ = LinkedHashMap<Int, ArrayList<Courbe>>()
+            for (k in cv) byZ.getOrPut((k.z / pas).roundToInt()) { ArrayList() }.add(k)
+            val lab = paint(0xFF5D4037.toInt()).apply { textSize = 13f * u; textAlign = Paint.Align.CENTER }
+            val halo = paint(0xE6FFFFFF.toInt(), Paint.Style.STROKE, 4f * u).apply { textSize = lab.textSize; textAlign = Paint.Align.CENTER }
+            for ((k, list) in byZ) {
+                val z = k * pas
+                val zero = abs(z) < 0.005f
+                val path = Path()
+                var best: Courbe? = null; var bl = 0f
+                for (sg in list) {
+                    path.moveTo(sx(sg.x1), sy(sg.y1)); path.lineTo(sx(sg.x2), sy(sg.y2))
+                    val l = hypot(sg.x2 - sg.x1, sg.y2 - sg.y1)
+                    if (l > bl) { bl = l; best = sg }
+                }
+                c.drawPath(path, paint(if (zero) 0xFF1565C0.toInt() else 0xFF8D6E63.toInt(), Paint.Style.STROKE, (if (zero) 2.4f else 1.3f) * u))
+                if (best != null && !edit) {
+                    val mx = sx((best.x1 + best.x2) / 2); val my = sy((best.y1 + best.y2) / 2)
+                    c.drawText(fmtCote(z), mx, my + 4f * u, halo); c.drawText(fmtCote(z), mx, my + 4f * u, lab)
+                }
+            }
+        }
+    }
+
     private fun drawDessins(c: Canvas, p: Project, lvl: Int, u: Float, s: Float, sels: List<Sel>, sx: (Float) -> Float, sy: (Float) -> Float, hatches: Boolean) {
         val hi = paint(0xFF1E88E5.toInt(), Paint.Style.STROKE, 3.5f * u)
         for (d in p.drawings) {
@@ -1091,6 +1210,15 @@ object Render {
     var ceilings = true
     /** Un sol carrelé dans les pièces du rez-de-chaussée (sinon on voit l'herbe à l'intérieur de la maison). */
     var groundFloors = true
+    /** Vue « fouille » : la terre est ouverte autour du bâtiment pour montrer les semelles (sans sous-sol). */
+    var fondations = false
+    /** Montrer le terrain en relief quand il existe (sinon : sol plat). */
+    var terrain3d = true
+    /** Niveau du sol de fond (plus bas que le terrain quand il est en relief) et son rang de tri ; vrai si le terrain est dessiné. */
+    private var gz = -0.01f
+    private var gBias = 1000f
+    private var terrOn = false
+    private var fouilleOn = false
 
     /** Réglages de lumière lus au début de chaque image (voir Lumiere) : direction du soleil, soleil bas, nuit, lampes allumées. */
     private var sunV = floatArrayOf(0.42f, -0.52f, 0.74f)
@@ -1150,12 +1278,12 @@ object Render {
     private fun realGround(g: Face, cx: Float, cy: Float, cY: Float, sY: Float, cP: Float, sP: Float, zRel: Float, dist: Float, ext: Float): Face {
         val rw = 60f + ext * 5f
         val ryN = max(-rw, (-0.55f * dist + zRel * sP) / cP)
-        fun at(rx: Float, ry: Float) = floatArrayOf(cx + rx * cY + ry * sY, cy - rx * sY + ry * cY, -0.01f)
+        fun at(rx: Float, ry: Float) = floatArrayOf(cx + rx * cY + ry * sY, cy - rx * sY + ry * cY, gz)
         val pts = listOf(at(-rw, ryN), at(rw, ryN), at(rw, rw), at(-rw, rw))
         val sc = Mat.GAZON.tileM / 2.4f
         val uv = FloatArray(8)
         for ((i, q) in pts.withIndex()) { uv[2 * i] = q[0] * sc; uv[2 * i + 1] = -q[1] * sc }
-        return Face(pts, color = g.color, bias = 1000f, mat = Mat.GAZON, uv = uv, tint = 0xFFEEEDD6.toInt(), holes = g.holes, noEdge = true)
+        return Face(pts, color = g.color, bias = gBias, mat = Mat.GAZON, uv = uv, tint = 0xFFEEEDD6.toInt(), holes = g.holes, noEdge = true)
     }
 
     /** Ombres portées du soleil sur le sol, en une seule surface : deux ombres qui se recouvrent ne s'assombrissent pas deux fois. */
@@ -2407,15 +2535,141 @@ object Render {
         }
     }
 
+    private const val EARTH = 0xFF8D6E4F.toInt()
+
+    /** Faces latérales seules d'un contour (sans dessus) : sert aux soubassements sous les murs. */
+    private fun sidesOnly(f: MutableList<Face>, pts: List<Pair<Float, Float>>, z0: Float, z1: Float, mat: Mat, tint: Int, bias: Float) {
+        var acc = 0f
+        for (i in pts.indices) {
+            val a = pts[i]; val b = pts[(i + 1) % pts.size]
+            val len = hypot(b.first - a.first, b.second - a.second)
+            f += Face(listOf(W(a.first, a.second, z0), W(b.first, b.second, z0), W(b.first, b.second, z1), W(a.first, a.second, z1)), bias = bias, mat = mat,
+                uv = floatArrayOf(acc, z0, acc + len, z0, acc + len, z1, acc, z1), tint = tint)
+            acc += len
+        }
+    }
+
+    /** Terrain en relief : un maillage de triangles d'herbe, la plateforme plane sous le bâtiment, et des bords en terre (comme une maquette). */
+    private fun terrainFaces(f: MutableList<Face>, t: Terrain, eb: FloatArray, fin: FloatArray, plat: FloatArray?, gTop: Float, baseZ: Float, holes: List<List<FloatArray>>) {
+        val (lo, hi) = t.minMax(fin)
+        val span = max(hi - lo, 0.3f)
+        val sc = Mat.GAZON.tileM / 2.4f
+        fun tint(z: Float): Int {
+            val k = ((z - lo) / span).coerceIn(0f, 1f)
+            return Color.rgb((206 + 40 * k).toInt(), (222 + 18 * k).toInt(), (180 + 24 * k).toInt())
+        }
+        fun tri(x1: Float, y1: Float, z1: Float, x2: Float, y2: Float, z2: Float, x3: Float, y3: Float, z3: Float, bias: Float) {
+            f += Face(listOf(W(x1, y1, z1), W(x2, y2, z2), W(x3, y3, z3)), color = 0xFF9BB784.toInt(), bias = bias, mat = Mat.GAZON,
+                uv = floatArrayOf(x1 * sc, y1 * sc, x2 * sc, y2 * sc, x3 * sc, y3 * sc), tint = tint((z1 + z2 + z3) / 3f), noEdge = true)
+        }
+        val nx = t.nx; val ny = t.ny
+        for (j in 0 until ny - 1) for (i in 0 until nx - 1) {
+            val xa = t.px(i); val xb = t.px(i + 1); val ya = t.py(j); val yb = t.py(j + 1)
+            val cxm = (xa + xb) / 2; val cym = (ya + yb) / 2
+            if (plat != null && cxm > plat[0] && cxm < plat[2] && cym > plat[1] && cym < plat[3]) continue      // la plateforme est dessinée d'un seul tenant
+            // une maille qui touche le bâtiment est dessinée avant lui (sol) ; les autres se trient avec le reste (une butte cache le bas des murs)
+            val under = xb > eb[0] - 0.05f && xa < eb[2] + 0.05f && yb > eb[1] - 0.05f && ya < eb[3] + 0.05f
+            val bias = if (under) 990f else 0f
+            val a = fin[j * nx + i]; val bb = fin[j * nx + i + 1]; val c = fin[(j + 1) * nx + i]; val d = fin[(j + 1) * nx + i + 1]
+            tri(xa, ya, a, xb, ya, bb, xa, yb, c, bias)
+            tri(xb, ya, bb, xb, yb, d, xa, yb, c, bias)
+        }
+        if (plat != null) {
+            val pts = listOf(W(plat[0], plat[1], gTop), W(plat[2], plat[1], gTop), W(plat[2], plat[3], gTop), W(plat[0], plat[3], gTop))
+            f += Face(pts, color = 0xFF9BB784.toInt(), bias = 990f, mat = Mat.GAZON,
+                uv = floatArrayOf(plat[0] * sc, plat[1] * sc, plat[2] * sc, plat[1] * sc, plat[2] * sc, plat[3] * sc, plat[0] * sc, plat[3] * sc),
+                tint = tint(gTop), holes = holes, noEdge = true)
+        }
+        // bords de la maquette : de la terre jusqu'au fond, visibles seulement de l'extérieur
+        fun skirt(xa: Float, ya: Float, za: Float, xb: Float, yb: Float, zb: Float, od: FloatArray) {
+            f += Face(listOf(W(xa, ya, za), W(xb, yb, zb), W(xb, yb, baseZ), W(xa, ya, baseZ)), color = EARTH, outDir = od, noEdge = true)
+        }
+        for (i in 0 until nx - 1) {
+            skirt(t.px(i), t.y0, fin[i], t.px(i + 1), t.y0, fin[i + 1], floatArrayOf(0f, 1f, 0f))
+            skirt(t.px(i), t.y1, fin[(ny - 1) * nx + i], t.px(i + 1), t.y1, fin[(ny - 1) * nx + i + 1], floatArrayOf(0f, -1f, 0f))
+        }
+        for (j in 0 until ny - 1) {
+            skirt(t.x0, t.py(j), fin[j * nx], t.x0, t.py(j + 1), fin[(j + 1) * nx], floatArrayOf(-1f, 0f, 0f))
+            skirt(t.x1, t.py(j), fin[j * nx + nx - 1], t.x1, t.py(j + 1), fin[(j + 1) * nx + nx - 1], floatArrayOf(1f, 0f, 0f))
+        }
+    }
+
+    /** Fouille des semelles : le fond et les quatre parois en terre (une paroi ne se voit que de l'intérieur de la fouille). */
+    private fun fouilleFaces(f: MutableList<Face>, fe: FloatArray, zTop: Float, zBot: Float) {
+        val x0 = fe[0]; val y0 = fe[1]; val x1 = fe[2]; val y1 = fe[3]
+        f += Face(listOf(W(x0, y0, zBot), W(x1, y0, zBot), W(x1, y1, zBot), W(x0, y1, zBot)), color = 0xFF6F553C.toInt(), bias = 850f, noEdge = true)
+        fun wall(ax: Float, ay: Float, bx: Float, by: Float, od: FloatArray) {
+            f += Face(listOf(W(ax, ay, zTop), W(bx, by, zTop), W(bx, by, zBot), W(ax, ay, zBot)), color = EARTH, bias = 850f, outDir = od, noEdge = true)
+        }
+        wall(x0, y0, x0, y1, floatArrayOf(1f, 0f, 0f))
+        wall(x1, y0, x1, y1, floatArrayOf(-1f, 0f, 0f))
+        wall(x0, y0, x1, y0, floatArrayOf(0f, -1f, 0f))
+        wall(x0, y1, x1, y1, floatArrayOf(0f, 1f, 0f))
+    }
+
+    /** Vue fouille : seulement la terre ouverte, les semelles, leur soubassement et une assise de 15 cm de murs (on ne voit ni murs, ni toit). */
+    private fun fouilleModele(f: ArrayList<Face>, p: Project, modern: Boolean): List<Face> {
+        for (sl in p.slabs) if (sl.sub == SlabSub.FONDATION && sl.pts.size >= 3) {
+            val i0 = f.size
+            addSlab(f, p, sl)
+            Fond.soubassement(sl)?.let { extrude(f, it, sl.z + sl.t, 0f, if (modern) Mat.ENDUIT else Mat.PARPAING, -1, 760f) }
+            shiftZ(f, i0, sl.lv * p.floorH)
+        }
+        for (wl in p.walls) {
+            if (wl.lv != 0) continue
+            val cn = corners(p, wl)
+            extrude(f, (0 until cn.size / 2).map { cn[2 * it] to cn[2 * it + 1] }, 0f, 0.15f, if (modern && wl.mat == Mat.PARPAING) Mat.ENDUIT else wl.mat, wl.tint, 0f)
+        }
+        for (cp in p.nodeCaps(0)) extrude(f, cp.pts, 0f, 0.15f, if (modern && cp.wall.mat == Mat.PARPAING) Mat.ENDUIT else cp.wall.mat, cp.wall.tint, 0f)
+        for (col in p.columns) if (col.lv == 0) {
+            val hx = col.size / 2; val hy = col.depth / 2
+            extrude(f, listOf(col.x - hx to col.y - hy, col.x + hx to col.y - hy, col.x + hx to col.y + hy, col.x - hx to col.y + hy), 0f, 0.15f, col.mat, col.tint, 0f)
+        }
+        return f
+    }
+
     private fun buildFaces(p: Project, b: FloatArray, indoor: Boolean = false, eyeLv: Int = 0): List<Face> {
         val f = ArrayList<Face>()
         val g = 4f
         val show = p.viewTo; val fh = p.floorH
         // le sous-sol est dessiné d'abord, puis le sol (percé au-dessus du sous-sol) : on voit le sous-sol comme dans une fouille
         val bsmt = p.walls.any { it.lv < 0 && it.lv <= show }
-        val pit = if (bsmt) p.rooms(-1).map { r -> r.map { W(it.first, it.second, -0.01f) } } else emptyList()
-        f += Face(listOf(W(b[0] - g, b[1] - g, -0.01f), W(b[2] + g, b[1] - g, -0.01f), W(b[2] + g, b[3] + g, -0.01f), W(b[0] - g, b[3] + g, -0.01f)), 0xFFC9D6BE.toInt(), 1000f, holes = pit)
         val modern = p.style == HouseStyle.MODERN
+        // terrain en relief : plateforme sous le bâtiment, talus, bords en terre (avec un sous-sol, la plateforme est toujours posée)
+        val terr = terrain3d && !indoor && p.terrain.on
+        val tt = if (terr && !p.terrain.platform && bsmt) p.terrain.copy(platform = true) else p.terrain
+        val eb = if (terr) p.emprise() else null
+        val plat = if (terr && tt.platform) tt.plateau(eb) else null
+        val fin = if (terr) tt.fini(eb) else null
+        val gTop = if (plat != null) tt.platZ else -0.01f              // cote du sol sous le bâtiment
+        terrOn = terr
+        gz = if (terr) min(tt.minMax(fin!!).first, min(gTop, 0f)) - 0.6f else -0.01f
+        gBias = if (terr) 5000f else 1000f
+        // vue fouille : un trou rectangulaire dans le sol, autour des semelles
+        var fouille = fondations && !indoor && !bsmt && (!terr || plat != null)
+        var fe = if (fouille) Fond.emprise(p, 0.4f) else null
+        if (fe != null && plat != null) fe = floatArrayOf(max(fe[0], plat[0] + 0.05f), max(fe[1], plat[1] + 0.05f), min(fe[2], plat[2] - 0.05f), min(fe[3], plat[3] - 0.05f))
+        if (fe == null || fe[2] - fe[0] < 0.2f || fe[3] - fe[1] < 0.2f) { fouille = false; fe = null }
+        fouilleOn = fouille
+        val pit = if (bsmt) p.rooms(-1).map { r -> r.map { W(it.first, it.second, gTop) } } else emptyList()
+        val holeFond = if (fe != null) listOf(listOf(W(fe[0], fe[1], gTop), W(fe[2], fe[1], gTop), W(fe[2], fe[3], gTop), W(fe[0], fe[3], gTop))) else emptyList()
+        f += Face(listOf(W(b[0] - g, b[1] - g, gz), W(b[2] + g, b[1] - g, gz), W(b[2] + g, b[3] + g, gz), W(b[0] - g, b[3] + g, gz)), 0xFFC9D6BE.toInt(), 1000f, holes = if (terr) emptyList() else pit + holeFond)
+        if (terr) terrainFaces(f, tt, eb!!, fin!!, plat, gTop, gz, pit + holeFond)
+        if (fe != null) {
+            val zb = (p.slabs.filter { it.sub == SlabSub.FONDATION }.minOfOrNull { it.z } ?: -0.8f) - 0.05f
+            fouilleFaces(f, fe, gTop, zb)
+        }
+        if (fouille) return fouilleModele(f, p, modern)
+        if (terr && plat != null && gTop < -0.01f && !bsmt) {
+            // le sol de la plateforme est plus bas que le plancher : un soubassement monte sous chaque mur
+            for (wl in p.walls) {
+                if (wl.lv != 0) continue
+                val cn = corners(p, wl)
+                val pts = (0 until cn.size / 2).map { cn[2 * it] to cn[2 * it + 1] }
+                sidesOnly(f, pts, gTop, 0f, if (modern && wl.mat == Mat.PARPAING) Mat.ENDUIT else wl.mat, wl.tint, 5f)
+            }
+            for (cp in p.nodeCaps(0)) sidesOnly(f, cp.pts, gTop, 0f, if (modern && cp.wall.mat == Mat.PARPAING) Mat.ENDUIT else cp.wall.mat, cp.wall.tint, 5f)
+        }
         // un mur dont un étage se trouve au-dessus monte jusqu'au plancher de l'étage (le chaînage est alors sous la dalle)
         fun above(k: Int) = p.walls.any { it.lv > k && it.lv <= show }
         for (wl in p.walls) {
@@ -2480,10 +2734,13 @@ object Render {
             }
             shiftZ(f, i0, col.lv * fh)
         }
-        for (sl in p.slabs) if (sl.pts.size >= 3 && sl.lv <= show && (ceilings || sl.sub != SlabSub.PLAFOND)) { val i0 = f.size; addSlab(f, p, sl); shiftZ(f, i0, sl.lv * fh) }
+        for (sl in p.slabs) if (sl.pts.size >= 3 && sl.lv <= show && (ceilings || sl.sub != SlabSub.PLAFOND) && sl.sub != SlabSub.FONDATION) { val i0 = f.size; addSlab(f, p, sl); shiftZ(f, i0, sl.lv * fh) }
         for (b in p.barres) if (b.lv <= show) { val i0 = f.size; addBarre3d(f, p, b); shiftZ(f, i0, b.lv * fh) }
         for (st in p.stairs) if (st.lv <= show) { val i0 = f.size; addStair3d(f, st); shiftZ(f, i0, st.lv * fh) }
-        for (dc in p.decos) if (dc.lv <= show && dc.type != DecoType.ROOF_WIN) { val i0 = f.size; addDeco(f, dc); shiftZ(f, i0, dc.lv * fh) }
+        for (dc in p.decos) if (dc.lv <= show && dc.type != DecoType.ROOF_WIN) {
+            val i0 = f.size; addDeco(f, dc)
+            shiftZ(f, i0, dc.lv * fh + (if (terr && dc.lv == 0) tt.hauteur(fin!!, dc.x, dc.y) else 0f))
+        }
         val tl = topLevel(p)
         val topWalls = p.walls.filter { it.lv == tl }
         if (topWalls.isNotEmpty()) {
@@ -2538,11 +2795,11 @@ object Render {
 
     /** Terrain très étendu, centré sur (ex, ey) (repère 3D), pour la vue intérieure et l'axonométrie. */
     private fun worldGround(g: Face, ex: Float, ey: Float, rw: Float): Face {
-        val pts = listOf(floatArrayOf(ex - rw, ey - rw, -0.01f), floatArrayOf(ex + rw, ey - rw, -0.01f), floatArrayOf(ex + rw, ey + rw, -0.01f), floatArrayOf(ex - rw, ey + rw, -0.01f))
+        val pts = listOf(floatArrayOf(ex - rw, ey - rw, gz), floatArrayOf(ex + rw, ey - rw, gz), floatArrayOf(ex + rw, ey + rw, gz), floatArrayOf(ex - rw, ey + rw, gz))
         val sc = Mat.GAZON.tileM / 2.4f
         val uv = FloatArray(8)
         for ((i, q) in pts.withIndex()) { uv[2 * i] = q[0] * sc; uv[2 * i + 1] = -q[1] * sc }
-        return Face(pts, color = g.color, bias = 1000f, mat = Mat.GAZON, uv = uv, tint = 0xFFEEEDD6.toInt(), holes = g.holes, noEdge = true)
+        return Face(pts, color = g.color, bias = gBias, mat = Mat.GAZON, uv = uv, tint = 0xFFEEEDD6.toInt(), holes = g.holes, noEdge = true)
     }
 
     /**
@@ -2560,13 +2817,16 @@ object Render {
         if (!real) c.drawRect(0f, 0f, w, h, Paint().apply { shader = LinearGradient(0f, 0f, 0f, h, 0xFF8DB9E4.toInt(), 0xFFEAF1F7.toInt(), Shader.TileMode.CLAMP) })
         val b = p.bounds()
         val cx = (b[0] + b[2]) / 2; val cy = -(b[1] + b[3]) / 2
-        val ext = max(max(b[2] - b[0], b[3] - b[1]), 4f) + (if (p.roof.enabled) 2 * p.roof.overhang else 0f)
+        val terrV = terrain3d && !inside && p.terrain.on        // le terrain en relief entre dans le cadrage
+        val ext0 = max(max(b[2] - b[0], b[3] - b[1]), 4f) + (if (p.roof.enabled) 2 * p.roof.overhang else 0f)
+        val ext = if (terrV) max(ext0, max(p.terrain.x1 - p.terrain.x0, p.terrain.y1 - p.terrain.y0) * 0.8f) else ext0
         val tlv = topLevel(p)
         val vis = p.walls.filter { it.lv <= p.viewTo }
         val zTop = (vis.filter { it.lv == tlv }.maxOfOrNull { tlv * p.floorH + it.h } ?: 2.5f)
         val zBot = min(0f, vis.minOfOrNull { it.lv * p.floorH } ?: 0f)
-        val maxH = zTop - zBot + roofRise(p, levelBounds(p, tlv))
-        val cz = zBot + maxH / 2
+        val zBotV = if (terrV) min(zBot, min(p.terrain.minMax().first, min(p.terrain.platZ, 0f)) - 0.6f) else zBot
+        val maxH = zTop - zBotV + roofRise(p, levelBounds(p, tlv))
+        val cz = zBotV + maxH / 2
         val cY = cos(yaw); val sY = sin(yaw); val cP = cos(pitch); val sP = sin(pitch)
         val dist = ext * 3f
         val dimK = if (dims >= 2) 0.84f else if (dims == 1) 0.9f else 1f
@@ -2609,8 +2869,8 @@ object Render {
             if (groundIdx >= 0) {
                 if (inside) fl[groundIdx] = worldGround(fl[groundIdx], eX, eY, 150f)
                 else if (axo) fl[groundIdx] = worldGround(fl[groundIdx], cx, cy, 400f)
-                else if (!ortho) fl[groundIdx] = realGround(fl[groundIdx], cx, cy, cY, sY, cP, sP, -0.01f - cz, dist, ext)
-                if (!ortho && !inside && !night && !draft) shadowPath = castShadows(p, p.viewTo, ::tr, contactPath)
+                else if (!ortho) fl[groundIdx] = realGround(fl[groundIdx], cx, cy, cY, sY, cP, sP, gz - cz, dist, ext)
+                if (!ortho && !inside && !night && !draft && !terrOn && !fouilleOn) shadowPath = castShadows(p, p.viewTo, ::tr, contactPath)
             }
             faces = fl
             // ciel, avec l'horizon à sa vraie place (façades : ligne du sol)
@@ -2625,7 +2885,7 @@ object Render {
                 c.drawRect(0f, 0f, w, yH, Paint().apply { shader = LinearGradient(0f, 0f, 0f, yH, SKY_TOP, SKY_HORIZON, Shader.TileMode.CLAMP) })
                 c.drawRect(0f, yH, w, h, Paint().apply { shader = LinearGradient(0f, yH, 0f, yH + 90f, SKY_HORIZON, FOG_GROUND, Shader.TileMode.CLAMP) })
             } else {
-                val yG = tr(floatArrayOf(cx, cy, -0.01f))[1].coerceIn(1f, h)
+                val yG = tr(floatArrayOf(cx, cy, gz))[1].coerceIn(1f, h)
                 c.drawRect(0f, 0f, w, yG, Paint().apply { shader = LinearGradient(0f, 0f, 0f, yG, SKY_TOP, SKY_HORIZON, Shader.TileMode.CLAMP) })
                 c.drawRect(0f, yG, w, h, Paint().apply { shader = LinearGradient(0f, yG, 0f, h, 0xFF7DAE5A.toInt(), 0xFF4E7F3C.toInt(), Shader.TileMode.CLAMP) })
             }

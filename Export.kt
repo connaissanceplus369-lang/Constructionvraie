@@ -27,9 +27,9 @@ object Export {
 
     /** Dessine le plan d'un niveau, puis remet le niveau affiché comme avant. */
     private fun drawLevel(p: Project, k: Int, c: Canvas, w: Float, h: Float) {
-        val old = p.level
-        p.level = k
-        try { val (s, ox, oy) = Render.fitPlan(p, w, h); Render.plan(c, p, w, h, s, ox, oy) } finally { p.level = old }
+        val old = p.level; val oldEdit = p.terrainEdit
+        p.level = k; p.terrainEdit = false                       // l'image exportée ne montre jamais le maillage de retouche du terrain
+        try { val (s, ox, oy) = Render.fitPlan(p, w, h); Render.plan(c, p, w, h, s, ox, oy) } finally { p.level = old; p.terrainEdit = oldEdit }
     }
 
     fun planBitmap(p: Project, level: Int = p.level, named: Boolean = false) =

@@ -399,12 +399,13 @@ object Dossier {
 
     // ---- les feuilles
     /** Dessin du plan d'un niveau à l'échelle donnée, sur la zone libre de la feuille. */
-    private fun dessinerPlan(c: Canvas, p: Project, k: Int, z: RectF, echelle: Int, o: DossierOpt) {
+    private fun dessinerPlan(c: Canvas, p: Project, k: Int, z: RectF, echelle: Int, o: DossierOpt, fond: Boolean = false) {
         val oldLv = p.level; val oldGrid = p.gridStep; val oldCotes = p.cotesAuto; val oldCaches = p.calquesCaches; val oldPending = p.reglePending
         p.level = k; p.gridStep = 0f; p.cotesAuto = o.cotes; p.reglePending = null
         var caches = oldCaches
-        caches = if (o.surfaces) caches - Calque.SURFACES else caches + Calque.SURFACES
-        caches = if (o.reperes) caches - Calque.REPERES else caches + Calque.REPERES
+        caches = if (o.surfaces && !fond) caches - Calque.SURFACES else caches + Calque.SURFACES
+        caches = if (o.reperes && !fond) caches - Calque.REPERES else caches + Calque.REPERES
+        if (fond) caches = caches - Calque.FONDATIONS             // plan des fondations : les semelles sont montrées
         p.calquesCaches = caches
         try {
             val b = p.bounds(); val s = PT_PAR_M_1_1 / echelle
@@ -454,6 +455,35 @@ object Dossier {
             out.add(Ligne(listOf("", "Total de tous les niveaux (pièces)", "%.2f".format(totalGeneral), ""), col, 2, setOf(2, 3)))
         }
         if (out.isEmpty()) out.add(Ligne(listOf("Rien à compter : le plan est vide."), listOf(1f), 0))
+        return out
+    }
+
+    /** Lignes du tableau des fondations et du terrassement (vide s'il n'y a ni semelle ni terrain). */
+    fun lignesFondations(p: Project): List<Ligne> {
+        val col = listOf(0.64f, 0.20f, 0.16f)
+        val out = ArrayList<Ligne>()
+        val m = Fond.metre(p)
+        if (m.isNotEmpty()) {
+            out.add(Ligne(listOf("Fondations – " + levelName(Fond.niveau(p))), listOf(1f), 3))
+            out.add(Ligne(listOf("Désignation", "Quantité", "Unité"), col, 1, setOf(1)))
+            for (l in m) out.add(Ligne(listOf(l.label, ("%." + l.decimales + "f").format(l.qte), l.unite), col, 0, setOf(1)))
+            out.add(Ligne(listOf("Semelles : hauteur ${(p.fond.h * 100).roundToInt()} cm, dessous à %.2f m sous le plancher fini (réglage courant)".format(p.fond.d)), listOf(1f), 0))
+        }
+        if (p.terrain.on) {
+            if (out.isNotEmpty()) out.add(Ligne(listOf(""), listOf(1f), 4))
+            out.add(Ligne(listOf("Terrain et terrassement"), listOf(1f), 3))
+            out.add(Ligne(listOf("Désignation", "Quantité", "Unité"), col, 1, setOf(1)))
+            val (lo, hi) = p.terrain.minMax(p.terrain.fini(p.emprise()))
+            out.add(Ligne(listOf("Cote la plus basse du terrain fini", "%+.2f".format(lo), "m"), col, 0, setOf(1)))
+            out.add(Ligne(listOf("Cote la plus haute du terrain fini", "%+.2f".format(hi), "m"), col, 0, setOf(1)))
+            if (p.terrain.platform) {
+                val (deb, rem) = p.terrainVolumes()
+                out.add(Ligne(listOf("Plateforme sous le bâtiment (0,00 = plancher du rez-de-chaussée)", "%+.2f".format(p.terrain.platZ), "m"), col, 0, setOf(1)))
+                out.add(Ligne(listOf("Déblai (terre à enlever)", "%.1f".format(deb), "m³"), col, 0, setOf(1)))
+                out.add(Ligne(listOf("Remblai (terre à apporter)", "%.1f".format(rem), "m³"), col, 0, setOf(1)))
+                out.add(Ligne(listOf("La fouille des semelles est comptée à part du terrassement de la plateforme."), listOf(1f), 0))
+            }
+        }
         return out
     }
 
@@ -549,6 +579,15 @@ object Dossier {
                 dessinerPlan(c, p, k, z, echelle, o)
             })
         }
+        // plan des fondations : le plan du plus bas niveau, avec les semelles
+        if (p.slabs.any { it.sub == SlabSub.FONDATION && it.pts.size >= 3 }) {
+            val k = Fond.niveau(p)
+            val titre = "Plan des fondations"
+            liste.add(Feuille(titre) { c, n, total ->
+                cartoucheEtCadre(c, p, nom, o, pw, ph, titre, n, total, "1:$echelle")
+                dessinerPlan(c, p, k, z, echelle, o, true)
+            })
+        }
         if (o.tableaux) {
             val libre = z.height() - 14f
             val pagesS = paginer(lignesSurfaces(p, lvs), libre)
@@ -566,6 +605,17 @@ object Dossier {
                     cartoucheEtCadre(c, p, nom, o, pw, ph, titre, n, total, "—")
                     dessinerLignes(c, pg, z.left + 6f, z.top + 6f, z.width() - 12f)
                 })
+            }
+            val lf = lignesFondations(p)
+            if (lf.isNotEmpty()) {
+                val pagesF = paginer(lf, libre)
+                pagesF.forEachIndexed { i, pg ->
+                    val titre = "Fondations et terrassement" + (if (pagesF.size > 1) " (${i + 1}/${pagesF.size})" else "")
+                    liste.add(Feuille(titre) { c, n, total ->
+                        cartoucheEtCadre(c, p, nom, o, pw, ph, titre, n, total, "—")
+                        dessinerLignes(c, pg, z.left + 6f, z.top + 6f, z.width() - 12f)
+                    })
+                }
             }
         }
         if (o.facades) {

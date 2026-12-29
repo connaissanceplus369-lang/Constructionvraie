@@ -16,7 +16,7 @@ enum class Tool(val label: String) {
     SELECT("Sélection"), MOVE("Déplacer"), PAN("Vue"), WALL("Mur"), SLAB("Dalle"), SURFACE("Gazon/Tapis"),
     COLUMN("Poteau"), DOOR("Porte"), WINDOW("Fenêtre"), STAIR("Escalier"), ENTRY("Marches"), DECO("Déco"), ERASE("Gomme"),
     DUPLICATE("Dupliquer"), MEASURE("Règle"), TEXT("Texte"), PEG("Piquet"), TRANSFORM("Transformer"),
-    DRAW("Dessin"), TRIM("Ajuster"), BEAM("Poutre"), RAIL("Garde-corps")
+    DRAW("Dessin"), TRIM("Ajuster"), BEAM("Poutre"), RAIL("Garde-corps"), TERRAIN("Terrain")
 }
 
 /** Façons d'aligner plusieurs éléments les uns sur les autres. */
@@ -357,7 +357,7 @@ data class Poteau(val id: Long, val x: Float, val y: Float, val size: Float = 0.
 
 /** Dalle : polygone (points en m), niveau bas z, épaisseur t. */
 /** Genre de dalle : dalle simple, balcon (avec garde-corps), terrasse, ou plafond (qui ne se voit que par dessous). */
-enum class SlabSub(val label: String) { DALLE("Dalle"), BALCON("Balcon"), TERRASSE("Terrasse"), PLAFOND("Plafond") }
+enum class SlabSub(val label: String) { DALLE("Dalle"), BALCON("Balcon"), TERRASSE("Terrasse"), PLAFOND("Plafond"), FONDATION("Semelle") }
 
 /** Garnissage d'un garde-corps. */
 enum class RailStyle(val label: String) { BARREAUX("Barreaux"), VERRE("Verre"), CABLES("Câbles"), PLEIN("Muret plein") }
@@ -368,16 +368,22 @@ enum class RailStyle(val label: String) { BARREAUX("Barreaux"), VERRE("Verre"), 
  */
 data class Slab(
     val id: Long, val pts: List<Pair<Float, Float>>, val z: Float = 0f, val t: Float = 0.15f, val mat: Mat = Mat.BETON, val tint: Int = -1,
-    val name: String = "Dalle", val lv: Int = 0, val sub: SlabSub = SlabSub.DALLE, val rail: Float = 0f, val railStyle: RailStyle = RailStyle.BARREAUX
+    val name: String = "Dalle", val lv: Int = 0, val sub: SlabSub = SlabSub.DALLE, val rail: Float = 0f, val railStyle: RailStyle = RailStyle.BARREAUX,
+    /** Semelle : épaisseur du soubassement monté dessus (0 = aucun) ; tag : « filante », « isolee » ou « radier » pour les semelles posées par « Générer » (vide = dessinée à la main). */
+    val soub: Float = 0f, val tag: String = ""
 )
 
 /**
  * Réglages d'une dalle quand on change son genre. level : étage de la dalle ; wallTop : hauteur des murs de cet étage (null = 2,50 m).
  * Balcon et terrasse à l'étage : le dessus affleure le plancher (3 cm sous le seuil de la porte). Plafond : il se pose en haut des murs.
  */
+/** Calque d'une dalle : les semelles ont le leur (Fondations), les autres dalles celui des dalles. */
+fun slabCalque(sl: Slab): Calque = if (sl.sub == SlabSub.FONDATION) Calque.FONDATIONS else Calque.DALLES
+
 fun slabWithSub(sl: Slab, sub: SlabSub, level: Int, wallTop: Float?): Slab {
-    val t = when (sub) { SlabSub.DALLE -> 0.15f; SlabSub.BALCON -> 0.15f; SlabSub.TERRASSE -> 0.10f; SlabSub.PLAFOND -> 0.04f }
+    val t = when (sub) { SlabSub.DALLE -> 0.15f; SlabSub.BALCON -> 0.15f; SlabSub.TERRASSE -> 0.10f; SlabSub.PLAFOND -> 0.04f; SlabSub.FONDATION -> 0.40f }
     val z = when (sub) {
+        SlabSub.FONDATION -> -0.80f
         SlabSub.DALLE -> 0f
         SlabSub.BALCON, SlabSub.TERRASSE -> if (level != 0) -(t - 0.02f) else 0f
         SlabSub.PLAFOND -> (wallTop ?: 2.5f) - t
@@ -494,11 +500,13 @@ enum class Calque(val label: String, val aide: String) {
     COTES("Cotes et règles", "Règles posées, mesures et cotes automatiques"),
     PIQUETS("Piquets et axes", "Piquetage de chantier"),
     SURFACES("Surfaces des pièces", "Écrit la surface de chaque pièce sur le plan"),
-    REPERES("Repères des ouvertures", "P1, P2… et F1, F2… à côté de chaque porte et fenêtre")
+    REPERES("Repères des ouvertures", "P1, P2… et F1, F2… à côté de chaque porte et fenêtre"),
+    FONDATIONS("Fondations", "Semelles, radier et soubassements (sous le niveau du sol)"),
+    TERRAIN("Terrain", "Courbes de niveau, plateforme et cotes du terrain")
 }
 
 /** Calques cachés dans un nouveau projet : les deux calques de documentation ne s'allument qu'à la demande. */
-val CALQUES_CACHES = setOf(Calque.SURFACES, Calque.REPERES)
+val CALQUES_CACHES = setOf(Calque.SURFACES, Calque.REPERES, Calque.FONDATIONS)
 
 /** Cartouche technique : ce qui s'écrit dans le bandeau en bas de chaque feuille du dossier. papier : 0 = A4, 1 = A3 ; echelle : 0 = automatique, sinon 1/échelle. */
 data class Cartouche(
@@ -548,12 +556,12 @@ class DoubleTouch(private val delaiMs: Long = 320L) {
 }
 
 /** Outils dont un toucher ne fait rien tout seul : le doigt qui glisse trace (murs, dalles, poutres…). */
-val OUTILS_AU_GLISSE = setOf(Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.BEAM, Tool.RAIL)
+val OUTILS_AU_GLISSE = setOf(Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.BEAM, Tool.RAIL, Tool.TERRAIN)
 
 /** Zone centrale d'un nœud où se rejoignent plusieurs murs (3 ou plus) : à remplir pour que la jonction soit pleine. */
 class NodeCap(val lv: Int, val pts: List<Pair<Float, Float>>, val top: Float, val wall: Wall)
 
-private class Snap(val walls: List<Wall>, val openings: List<Opening>, val columns: List<Poteau>, val slabs: List<Slab>, val decos: List<Deco>, val stairs: List<Stair>, val texts: List<Texte> = emptyList(), val pegs: List<Piquet> = emptyList(), val axes: List<Axe> = emptyList(), val drawings: List<Dessin> = emptyList(), val barres: List<Barre> = emptyList(), val regles: List<Regle> = emptyList())
+private class Snap(val walls: List<Wall>, val openings: List<Opening>, val columns: List<Poteau>, val slabs: List<Slab>, val decos: List<Deco>, val stairs: List<Stair>, val texts: List<Texte> = emptyList(), val pegs: List<Piquet> = emptyList(), val axes: List<Axe> = emptyList(), val drawings: List<Dessin> = emptyList(), val barres: List<Barre> = emptyList(), val regles: List<Regle> = emptyList(), val terrain: Terrain = Terrain())
 
 class Project {
     val walls = mutableStateListOf<Wall>()
@@ -567,6 +575,16 @@ class Project {
     val drawings = mutableStateListOf<Dessin>()
     /** Poutres et garde-corps. */
     val barres = mutableStateListOf<Barre>()
+    /** Réglages des fondations (hauteur et profondeur des semelles, soubassement). */
+    var fond by mutableStateOf(FondSet())
+    /** Terrain en relief (grille de points cotés) ; vide tant qu'on ne l'a pas créé. */
+    var terrain by mutableStateOf(Terrain())
+    /** Vrai quand l'outil Terrain est actif : le plan montre alors les points du maillage et un dégradé de hauteurs (non enregistré). */
+    var terrainEdit by mutableStateOf(false)
+    /** Outil Terrain : 0 = monter, 1 = descendre, 2 = aplanir, 3 = lisser ; rayon du pinceau (m) et force (m par passage). Non enregistrés. */
+    var terrainMode by mutableStateOf(0)
+    var terrainRayon by mutableStateOf(3f)
+    var terrainForce by mutableStateOf(0.2f)
     var tplBeam by mutableStateOf(barreDefaults(BarKind.POUTRE))
     var tplRail by mutableStateOf(barreDefaults(BarKind.GARDE_CORPS))
     /** Outil Dessin : 0 = polyligne, 1 = arc, 2 = hachure, 3 = étiquette. */
@@ -751,7 +769,7 @@ class Project {
     private val future = ArrayDeque<Snap>()
     val canRedo: Boolean get() = future.isNotEmpty()
 
-    private fun current() = Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList(), decos.toList(), stairs.toList(), texts.toList(), pegs.toList(), axes.toList(), drawings.toList(), barres.toList(), regles.toList())
+    private fun current() = Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList(), decos.toList(), stairs.toList(), texts.toList(), pegs.toList(), axes.toList(), drawings.toList(), barres.toList(), regles.toList(), terrain)
 
     private var noSnap = false      // vrai pendant une opération qui doit ne laisser qu'un seul « Retour »
 
@@ -775,6 +793,7 @@ class Project {
         drawings.clear(); drawings.addAll(s.drawings)
         barres.clear(); barres.addAll(s.barres)
         regles.clear(); regles.addAll(s.regles)
+        terrain = s.terrain
         sel = null
     }
 
@@ -803,7 +822,12 @@ class Project {
         sel = if (list.size == 1) Sel.W(first) else null
         regleSur = 0L
     }
-    fun addSlab(pts: List<Pair<Float, Float>>) { snapshot(); val id = nextId++; slabs.add(tplSlab.copy(id = id, pts = pts, lv = level)); sel = Sel.S(id) }
+    fun addSlab(pts: List<Pair<Float, Float>>) {
+        snapshot(); val id = nextId++
+        // une semelle se pose toujours au plus bas niveau, sous le sol ; son calque s'allume pour qu'on la voie
+        val sl = if (tplSlab.sub == SlabSub.FONDATION) { montrerCalque(Calque.FONDATIONS, true); tplSlab.copy(id = id, pts = pts, lv = Fond.niveau(this), z = -fond.d, t = fond.h, tag = "") } else tplSlab.copy(id = id, pts = pts, lv = level)
+        slabs.add(sl); sel = Sel.S(id)
+    }
     fun addColumn(x: Float, y: Float) {
         val (sx, sy) = snap(x, y); snapshot()
         val id = nextId++; columns.add(tplCol.copy(id = id, x = sx, y = sy, lv = level)); sel = Sel.C(id)
@@ -868,10 +892,82 @@ class Project {
     /** Change le genre de la dalle choisie, ou celui des prochaines dalles (balcon, terrasse, plafond…). */
     fun setSlabSub(sub: SlabSub, id: Long? = null) {
         val wallTop = walls.filter { it.lv == level }.maxOfOrNull { it.h }
-        if (id == null) { tplSlab = slabWithSub(tplSlab, sub, level, wallTop); return }
+        if (id == null) {
+            tplSlab = slabWithSub(tplSlab, sub, level, wallTop)
+            if (sub == SlabSub.FONDATION) { tplSlab = tplSlab.copy(z = -fond.d, t = fond.h); montrerCalque(Calque.FONDATIONS, true) }
+            return
+        }
         val sl = slabs.firstOrNull { it.id == id } ?: return
         updateSlab(slabWithSub(sl, sub, sl.lv, walls.filter { it.lv == sl.lv }.maxOfOrNull { it.h }))
     }
+
+    // ---- fondations
+    /** Pose les semelles sous les murs porteurs et les poteaux (ou un radier). Celles posées automatiquement avant sont remplacées ; celles dessinées à la main restent. */
+    fun genererFondations(radier: Boolean): String {
+        val lv0 = Fond.niveau(this)
+        if (walls.none { it.lv == lv0 }) return "Dessinez d'abord des murs"
+        val neuves = if (radier) Fond.radier(this, fond) else Fond.generer(this, fond)
+        if (neuves.isEmpty()) return "Aucun mur porteur : rien à poser"
+        snapshot()
+        slabs.removeAll { Fond.auto(it) }
+        for (s in neuves) slabs.add(s.copy(id = nextId++))
+        montrerCalque(Calque.FONDATIONS, true)
+        multi = emptyList()
+        val nf = neuves.count { it.tag == Fond.FILANTE }; val ni = neuves.count { it.tag == Fond.ISOLEE }
+        return if (radier) "Radier posé sous le bâtiment" else
+            "$nf semelle${if (nf > 1) "s" else ""} filante${if (nf > 1) "s" else ""}" + (if (ni > 0) " et $ni semelle${if (ni > 1) "s" else ""} isolée${if (ni > 1) "s" else ""}" else "") + " posée${if (nf + ni > 1) "s" else ""}"
+    }
+
+    /** Retire toutes les semelles posées automatiquement (celles dessinées à la main restent). */
+    fun retirerFondationsAuto(): String {
+        val n = slabs.count { Fond.auto(it) }
+        if (n == 0) return "Aucune semelle automatique à retirer"
+        snapshot(); slabs.removeAll { Fond.auto(it) }; multi = emptyList()
+        return "$n semelle${if (n > 1) "s" else ""} retirée${if (n > 1) "s" else ""}"
+    }
+
+    /** Hauteur et profondeur des semelles : s'appliquent à toutes les semelles déjà posées (sauf le radier) et aux prochaines. */
+    fun reglerFondations(h: Float, d: Float, soub: Boolean) {
+        fond = FondSet(h, d, soub)
+        for (i in slabs.indices) {
+            val s = slabs[i]
+            if (s.sub != SlabSub.FONDATION || s.tag == Fond.RADIER) continue
+            slabs[i] = s.copy(z = -d, t = h)
+        }
+        if (tplSlab.sub == SlabSub.FONDATION) tplSlab = tplSlab.copy(z = -d, t = h)
+    }
+
+    /** Emprise du bâtiment (murs, poteaux, dalles) : sert à poser la plateforme du terrain. */
+    fun emprise(): FloatArray {
+        val xs = ArrayList<Float>(); val ys = ArrayList<Float>()
+        for (w in walls) { xs.add(w.ax); xs.add(w.bx); ys.add(w.ay); ys.add(w.by) }
+        for (c in columns) { xs.add(c.x); ys.add(c.y) }
+        for (s in slabs) if (s.sub != SlabSub.FONDATION && s.name == "Dalle") for (q in s.pts) { xs.add(q.first); ys.add(q.second) }
+        if (xs.isEmpty()) return bounds()
+        return floatArrayOf(xs.min(), ys.min(), xs.max(), ys.max())
+    }
+
+    // ---- terrain
+    /** Crée un terrain plat autour du bâtiment (6 m de marge). */
+    fun terrainCreer(): String {
+        snapshot()
+        terrain = Terrain.creer(emprise())
+        montrerCalque(Calque.TERRAIN, true)
+        return "Terrain créé : modelez-le avec le pinceau"
+    }
+    fun terrainSupprimer() { snapshot(); terrain = Terrain() }
+    /** À appeler une fois au début d'un geste de pinceau : tout le geste ne laisse qu'un seul « Retour ». */
+    fun terrainDebut() { snapshot() }
+    fun terrainPinceau(x: Float, y: Float) { terrain = terrain.pinceau(x, y, terrainRayon, terrainForce, terrainMode) }
+    fun terrainPlat() { snapshot(); terrain = terrain.plat(0f) }
+    fun terrainPente(cap: Float, pct: Float) { snapshot(); val e = emprise(); terrain = terrain.pente(cap, pct, (e[0] + e[2]) / 2, (e[1] + e[3]) / 2) }
+    /** Butte (hauteur positive) ou creux (négative) au centre de la vue. */
+    fun terrainButte(hauteur: Float) { snapshot(); terrain = terrain.butte(viewCenter.first, viewCenter.second, terrainRayon * 1.5f, hauteur) }
+    fun terrainReglage(platform: Boolean = terrain.platform, platZ: Float = terrain.platZ, margin: Float = terrain.margin, talus: Float = terrain.talus) {
+        terrain = terrain.copy(platform = platform, platZ = platZ.coerceIn(-2f, -0.02f), margin = margin.coerceIn(0f, 10f), talus = talus.coerceIn(0.3f, 5f))
+    }
+    /** Déblai et remblai (m³) du terrassement de la plateforme. */
+    fun terrainVolumes(): Pair<Float, Float> = if (terrain.platform) terrain.volumes(emprise()) else 0f to 0f
 
     fun updateColumn(c: Poteau) { val i = columns.indexOfFirst { it.id == c.id }; if (i >= 0) columns[i] = c }
     fun addSurface(pts: List<Pair<Float, Float>>) { snapshot(); val id = nextId++; slabs.add(tplSurf.copy(id = id, pts = pts, lv = level)); sel = Sel.S(id) }
@@ -2503,6 +2599,8 @@ class Project {
             o.put("id", sl.id); o.put("pts", pa); o.put("z", sl.z.toDouble()); o.put("t", sl.t.toDouble())
             o.put("mat", sl.mat.name); o.put("tint", sl.tint); o.put("name", sl.name)
             if (sl.sub != SlabSub.DALLE) o.put("sub", sl.sub.name)
+            if (sl.soub > 0f) o.put("soub", sl.soub.toDouble())
+            if (sl.tag.isNotEmpty()) o.put("tag", sl.tag)
             if (sl.rail > 0f) { o.put("rail", sl.rail.toDouble()); o.put("railStyle", sl.railStyle.name) }
             if (sl.lv != 0) o.put("lv", sl.lv)
             sa.put(o)
@@ -2609,6 +2707,8 @@ class Project {
         root.put("roof", r)
         root.put("style", style.name)
         root.put("level", level); root.put("lvMin", lvMin); root.put("lvMax", lvMax); root.put("floorH", floorH.toDouble())
+        root.put("fondH", fond.h.toDouble()); root.put("fondD", fond.d.toDouble()); root.put("fondSoub", fond.soub)
+        if (terrain.on) root.put("terrain", terrain.toJson())
         return root.toString()
     }
 
@@ -2658,7 +2758,8 @@ class Project {
                 slabs.add(Slab(
                     id = o.getLong("id"), pts = pts, z = o.fl("z", 0f), t = o.fl("t", 0.15f),
                     mat = o.enm("mat", Mat.BETON), tint = o.tn("tint"), name = o.optString("name", "Dalle"), lv = o.optInt("lv", 0),
-                    sub = o.enm("sub", SlabSub.DALLE), rail = o.fl("rail", 0f).coerceIn(0f, 2.5f), railStyle = o.enm("railStyle", RailStyle.BARREAUX)))
+                    sub = o.enm("sub", SlabSub.DALLE), rail = o.fl("rail", 0f).coerceIn(0f, 2.5f), railStyle = o.enm("railStyle", RailStyle.BARREAUX),
+                    soub = o.fl("soub", 0f).coerceIn(0f, 2f), tag = o.optString("tag", "")))
                 maxId = max(maxId, o.getLong("id"))
             }
         }
@@ -2774,6 +2875,9 @@ class Project {
                 mat = r.enm("mat", Mat.TUILE), tint = r.tn("tint"))
         }
         style = root.enm("style", HouseStyle.MODERN)
+        fond = FondSet(root.fl("fondH", 0.40f).coerceIn(0.2f, 1.5f), root.fl("fondD", 0.80f).coerceIn(0.3f, 3f), root.optBoolean("fondSoub", true))
+        terrain = root.optJSONObject("terrain")?.let { Terrain.fromJson(it) } ?: Terrain()
+        terrainEdit = false
         nextId = max(root.optLong("nextId", 1L), maxId + 1)
         floorH = root.fl("floorH", 3.0f).coerceIn(2.2f, 5f)
         lvMin = root.optInt("lvMin", -1); lvMax = root.optInt("lvMax", 1)
@@ -2876,7 +2980,7 @@ class Project {
         if (only != null && only != Tool.DECO && only != Tool.STAIR && only != Tool.ENTRY) {
             if (only == Tool.WALL) return if (!calqueTouchable(Calque.MURS)) null else nearestWall(x, y, wallR)?.let { Sel.W(it.first.id) }
             if (only == Tool.SLAB || only == Tool.SURFACE) {
-                return slabs.lastOrNull { calqueTouchable(Calque.DALLES) && it.lv == level && (only == Tool.SURFACE) == (it.name != "Dalle") && inside(it.pts, x, y) }?.let { Sel.S(it.id) }
+                return slabs.lastOrNull { calqueTouchable(slabCalque(it)) && it.lv == level && (only == Tool.SURFACE) == (it.name != "Dalle") && inside(it.pts, x, y) }?.let { Sel.S(it.id) }
             }
             if (only == Tool.COLUMN || only == Tool.DOOR || only == Tool.WINDOW) return null
         }
@@ -2902,7 +3006,7 @@ class Project {
         if (only != null) return null
         if (calqueTouchable(Calque.MURS)) nearestWall(x, y, wallR)?.let { return Sel.W(it.first.id) }
         barres.lastOrNull { calqueTouchable(Calque.STRUCTURE) && it.lv == level && segDist(x, y, it.ax, it.ay, it.bx, it.by) <= max(it.w / 2, 0.1f) + 0.1f }?.let { return Sel.B(it.id) }
-        slabs.lastOrNull { calqueTouchable(Calque.DALLES) && it.lv == level && inside(it.pts, x, y) }?.let { return Sel.S(it.id) }
+        slabs.lastOrNull { calqueTouchable(slabCalque(it)) && it.lv == level && inside(it.pts, x, y) }?.let { return Sel.S(it.id) }
         drawings.lastOrNull { calqueTouchable(Calque.DESSINS) && it.lv == level && it.kind == DKind.HATCH && dessinHit(it, x, y, 0.05f) }?.let { return Sel.G(it.id) }
         return null
     }
@@ -4058,7 +4162,8 @@ class Project {
         val xs = ArrayList<Float>(); val ys = ArrayList<Float>()
         for (w in walls) { xs.add(w.ax); xs.add(w.bx); ys.add(w.ay); ys.add(w.by) }
         for (c in columns) { xs.add(c.x); ys.add(c.y) }
-        for (s in slabs) for (p in s.pts) { xs.add(p.first); ys.add(p.second) }
+        // les semelles sont enterrées : elles ne changent pas le cadrage du bâtiment (sauf s'il n'y a rien d'autre)
+        for (s in slabs) if (s.sub != SlabSub.FONDATION || (walls.isEmpty() && columns.isEmpty())) for (p in s.pts) { xs.add(p.first); ys.add(p.second) }
         for (d in decos) { xs.add(d.x - d.w / 2); xs.add(d.x + d.w / 2); ys.add(d.y - d.d / 2); ys.add(d.y + d.d / 2) }
         for (st in stairs) {
             val g = stairGeo(st); val r = Math.toRadians(st.rot.toDouble()); val cr = cos(r).toFloat(); val sr = sin(r).toFloat()

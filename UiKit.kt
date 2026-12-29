@@ -95,11 +95,11 @@ val TOOL_CATS: List<ToolCat> = listOf(
         ToolDef(Tool.WALL, Ico.WALL, "Mur"), ToolDef(Tool.COLUMN, Ico.COLUMN, "Poteau"), ToolDef(Tool.BEAM, Ico.BEAM, "Poutre"),
         ToolDef(Tool.SLAB, Ico.SLAB, "Dalle", SlabSub.DALLE), ToolDef(Tool.SLAB, Ico.BALCONY, "Balcon", SlabSub.BALCON),
         ToolDef(Tool.SLAB, Ico.TERRACE, "Terrasse", SlabSub.TERRASSE), ToolDef(Tool.SLAB, Ico.CEILING, "Plafond", SlabSub.PLAFOND),
-        ToolDef(Tool.RAIL, Ico.RAIL, "Garde-corps")
+        ToolDef(Tool.RAIL, Ico.RAIL, "Garde-corps"), ToolDef(Tool.SLAB, Ico.FOUND, "Semelle", SlabSub.FONDATION)
     )),
     ToolCat("Ouvertures", Ico.DOOR, listOf(ToolDef(Tool.DOOR, Ico.DOOR, "Porte"), ToolDef(Tool.WINDOW, Ico.WINDOW, "Fenêtre"))),
     ToolCat("Circulation", Ico.STAIR, listOf(ToolDef(Tool.STAIR, Ico.STAIR, "Escalier"), ToolDef(Tool.ENTRY, Ico.ENTRY, "Marches"))),
-    ToolCat("Aménager", Ico.DECO, listOf(ToolDef(Tool.SURFACE, Ico.SURFACE, "Gazon"), ToolDef(Tool.DECO, Ico.DECO, "Objets"))),
+    ToolCat("Aménager", Ico.DECO, listOf(ToolDef(Tool.SURFACE, Ico.SURFACE, "Gazon"), ToolDef(Tool.DECO, Ico.DECO, "Objets"), ToolDef(Tool.TERRAIN, Ico.TERRAIN, "Terrain"))),
     ToolCat("Annoter", Ico.DRAW, listOf(
         ToolDef(Tool.DRAW, Ico.DRAW, "Dessin"), ToolDef(Tool.TEXT, Ico.TEXT, "Texte"), ToolDef(Tool.PEG, Ico.PEG, "Piquet"), ToolDef(Tool.MEASURE, Ico.RULER, "Règle")
     )),

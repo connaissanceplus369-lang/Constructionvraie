@@ -11,7 +11,7 @@ enum class Ico {
     SELECT, MOVE, PAN, ERASE, WALL, COLUMN, SLAB, DOOR, WINDOW, STAIR, ENTRY, SURFACE, DECO, TEXT, PEG,
     IMAGE, UNDO, TRASH, SAVE, EXPORT, FOLDER, PLAN2D, CUBE, FACADE, ROOF,
     ZOOM_IN, ZOOM_OUT, FIT, PLUS, MINUS, CHECK, SCAN, FLIP, COPY, CLOSE, LEVELS, RULER, REDO, MORE, FULL, ARROW, CHEV,
-    EDIT, TRANSFORM, DRAW, TRIM, GRID, BEAM, RAIL, BALCONY, TERRACE, CEILING, SHAPES, DOC, CALQUES, LOCK, SUN
+    EDIT, TRANSFORM, DRAW, TRIM, GRID, BEAM, RAIL, BALCONY, TERRACE, CEILING, SHAPES, DOC, CALQUES, LOCK, SUN, FOUND, TERRAIN
 }
 
 object Icons {
@@ -271,6 +271,18 @@ object Icons {
                     val ca = Math.cos(a).toFloat(); val sa = Math.sin(a).toFloat()
                     line(12f + ca * 7f, 12f + sa * 7f, 12f + ca * 10f, 12f + sa * 10f)
                 }
+            }
+            Ico.FOUND -> {
+                // un mur posé sur sa semelle, dans la terre
+                rect(8.5f, 3f, 15.5f, 12f, true)
+                rect(4f, 12f, 20f, 17f, true)
+                line(7f, 19.5f, 5.5f, 21.5f); line(12f, 19.5f, 10.5f, 21.5f); line(17f, 19.5f, 15.5f, 21.5f)
+            }
+            Ico.TERRAIN -> {
+                // une colline et ses courbes de niveau
+                curve(2f, 19f, 6f, 19f, 8f, 6f, 12f, 6f, 16f, 6f, 18f, 19f, 22f, 19f)
+                curve(6.5f, 19f, 8.5f, 19f, 9.5f, 11.5f, 12f, 11.5f, 14.5f, 11.5f, 15.5f, 19f, 17.5f, 19f)
+                line(2f, 19f, 22f, 19f)
             }
             Ico.LOCK -> {
                 // un cadenas

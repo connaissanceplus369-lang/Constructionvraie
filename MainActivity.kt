@@ -626,11 +626,20 @@ fun SlabPanel(sl: Slab, p: Project? = null, onChange: (Slab) -> Unit) {
         LabeledSlider("Longueur (X)", bw, 0.3f..30f, { "%.2f m".format(it) }) { p.resizeSlab(sl.id, it, null) }
         LabeledSlider("Largeur (Y)", bd, 0.3f..30f, { "%.2f m".format(it) }) { p.resizeSlab(sl.id, null, it) }
     }
-    LabeledSlider("Épaisseur", sl.t, if (surf) 0.005f..0.10f else 0.05f..0.5f, { "${(it * 100).roundToInt()} cm" }) { onChange(sl.copy(t = it)) }
-    LabeledSlider("Niveau (bas)", sl.z, (if (surf) 0f else -0.5f)..6f, { "%.2f m".format(it) }) { onChange(sl.copy(z = it)) }
+    val fond = sl.sub == SlabSub.FONDATION && !surf
+    if (fond) {
+        Text(Fond.etiquette(sl), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF6D4C41))
+        LabeledSlider("Hauteur", sl.t, 0.15f..1.0f, { "${(it * 100).roundToInt()} cm" }) { onChange(sl.copy(t = it)) }
+        LabeledSlider("Profondeur", -sl.z, 0.2f..3f, { "%.2f m".format(it) }) { onChange(sl.copy(z = -it)) }
+        LabeledSlider("Soubassement", sl.soub, 0f..0.5f, { if (it < 0.04f) "aucun" else "${(it * 100).roundToInt()} cm" }) { onChange(sl.copy(soub = if (it < 0.04f) 0f else it)) }
+        Text("Profondeur : du plancher fini au dessous de la semelle. Le soubassement est le muret de la largeur du mur, monté de la semelle au plancher.", fontSize = 12.sp, color = Color(0xFF455A64))
+    } else {
+        LabeledSlider("Épaisseur", sl.t, if (surf) 0.005f..0.10f else 0.05f..0.5f, { "${(it * 100).roundToInt()} cm" }) { onChange(sl.copy(t = it)) }
+        LabeledSlider("Niveau (bas)", sl.z, (if (surf) 0f else -0.5f)..6f, { "%.2f m".format(it) }) { onChange(sl.copy(z = it)) }
+    }
     if (!surf) { Text("Matériau", fontSize = 12.sp); MatRow(if (sl.sub == SlabSub.PLAFOND) listOf(Mat.ENDUIT, Mat.BOIS, Mat.PVC) else SLAB_MATS, sl.mat) { onChange(sl.copy(mat = it)) } }
     Text("Couleur", fontSize = 12.sp); TintRow(sl.tint) { onChange(sl.copy(tint = it)) }
-    if (!surf && sl.sub != SlabSub.PLAFOND) {
+    if (!surf && sl.sub != SlabSub.PLAFOND && sl.sub != SlabSub.FONDATION) {
         LabeledSlider("Garde-corps", sl.rail, 0f..1.5f, { if (it < 0.05f) "aucun" else "%.2f m".format(it) }) { onChange(sl.copy(rail = if (it < 0.05f) 0f else it)) }
         if (sl.rail > 0f) {
             Text("Garnissage du garde-corps (le côté contre un mur n'en a pas)", fontSize = 12.sp)
@@ -642,6 +651,89 @@ fun SlabPanel(sl: Slab, p: Project? = null, onChange: (Slab) -> Unit) {
     if (p != null && sl.pts.size >= 3) {
         CutRow(if (surf) "Couper la surface à une mesure" else "Couper la dalle à une mesure", "1", "verticale (depuis la gauche)" to "horizontale (depuis le haut)") { v, horizontal -> p.cutSlab(sl.id, v, !horizontal) }
     }
+}
+
+/** Fondations : poser les semelles sous les murs en un geste, les régler, et lire le métré. */
+@Composable
+fun FoundPanel(p: Project) {
+    val ctx = LocalContext.current
+    Text(
+        "Les semelles filantes se posent sous les murs porteurs, les façades, les soutènements et les clôtures ; les semelles isolées, sous les poteaux. " +
+            "Elles se placent au niveau le plus bas du bâtiment (" + levelName(Fond.niveau(p)) + ") et vivent sur le calque « Fondations ».",
+        fontSize = 12.sp, color = Color(0xFF455A64)
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ToolBtn(Ico.FOUND, "Sous les murs", false, Modifier.weight(1f)) { Toast.makeText(ctx, p.genererFondations(false), Toast.LENGTH_LONG).show() }
+        ToolBtn(Ico.SLAB, "Radier", false, Modifier.weight(1f)) { Toast.makeText(ctx, p.genererFondations(true), Toast.LENGTH_LONG).show() }
+        ToolBtn(Ico.TRASH, "Retirer", false, Modifier.weight(1f), Color(0xFFD32F2F)) { Toast.makeText(ctx, p.retirerFondationsAuto(), Toast.LENGTH_LONG).show() }
+    }
+    Text("Réglages des semelles", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    LabeledSlider("Hauteur", p.fond.h, 0.20f..0.80f, { "${(it * 100).roundToInt()} cm" }) { p.reglerFondations(it, p.fond.d, p.fond.soub) }
+    LabeledSlider("Profondeur", p.fond.d, 0.40f..2.0f, { "%.2f m".format(it) }) { p.reglerFondations(p.fond.h, it, p.fond.soub) }
+    Chip("Soubassement sur les semelles : " + (if (p.fond.soub) "oui" else "non"), p.fond.soub) { p.reglerFondations(p.fond.h, p.fond.d, !p.fond.soub) }
+    val lignes = Fond.metre(p)
+    if (lignes.isEmpty()) {
+        Text("Aucune semelle pour le moment : touchez « Sous les murs », ou dessinez-en une au doigt.", fontSize = 12.sp, color = Color(0xFF455A64))
+    } else {
+        Text("Métré des fondations", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        lignes.forEach { l ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(l.label, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Text(("%." + l.decimales + "f %s").format(l.qte, l.unite), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Text("Le bouton « Fondations » de la vue 3D ouvre la terre autour du bâtiment pour montrer les semelles.", fontSize = 12.sp, color = Color(0xFF455A64))
+    }
+}
+
+/** Terrain : créer le relief, le modeler au pinceau, poser le bâtiment sur une plateforme, lire le terrassement. */
+@Composable
+fun TerrainPanel(p: Project) {
+    val ctx = LocalContext.current
+    val t = p.terrain
+    if (!t.on) {
+        Text("Le sol est plat tant que le terrain n'est pas créé. Créez-le pour modeler le relief au doigt, poser le bâtiment sur une plateforme et lire les courbes de niveau.", fontSize = 12.sp, color = Color(0xFF455A64))
+        Button(
+            onClick = { Toast.makeText(ctx, if (p.walls.isEmpty() && p.slabs.isEmpty()) "Dessinez d'abord le bâtiment" else p.terrainCreer(), Toast.LENGTH_LONG).show() },
+            modifier = Modifier.height(40.dp), colors = btnColors(true)
+        ) { Text("Créer le terrain autour du bâtiment", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+        return
+    }
+    Text("Pinceau : glissez le doigt sur le plan", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("Monter", "Descendre", "Aplanir", "Lisser").forEachIndexed { i, s -> Chip(s, p.terrainMode == i) { p.terrainMode = i } }
+    }
+    LabeledSlider("Rayon", p.terrainRayon, 0.5f..8f, { "%.1f m".format(it) }) { p.terrainRayon = it }
+    LabeledSlider("Force", p.terrainForce, 0.05f..1f, { "%.2f m".format(it) }) { p.terrainForce = it }
+    Text("Formes rapides", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("Terrain plat", false) { p.terrainPlat() }
+        Chip("Butte au centre de l'écran", false) { p.terrainButte(1f) }
+        Chip("Creux au centre de l'écran", false) { p.terrainButte(-1f) }
+    }
+    var cap by remember { mutableStateOf(0f) }
+    var pct by remember { mutableStateOf(10f) }
+    Text("Pente : le sol monte vers…", fontSize = 12.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("Le haut" to 0f, "La droite" to 90f, "Le bas" to 180f, "La gauche" to 270f).forEach { (l, a) -> Chip(l, cap == a) { cap = a } }
+    }
+    LabeledSlider("Pente", pct, 1f..40f, { "%.0f %%".format(it) }) { pct = it }
+    Chip("Appliquer la pente", false) { p.terrainPente(cap, pct) }
+    Text("Plateforme du bâtiment", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    Chip("Plateforme sous le bâtiment : " + (if (t.platform) "oui" else "non"), t.platform) { p.terrainReglage(platform = !t.platform) }
+    if (t.platform) {
+        LabeledSlider("Sous le plancher", -t.platZ, 0.02f..1.5f, { "%.2f m".format(it) }) { p.terrainReglage(platZ = -it) }
+        LabeledSlider("Marge", t.margin, 0f..5f, { "%.1f m".format(it) }) { p.terrainReglage(margin = it) }
+        LabeledSlider("Talus", t.talus, 0.5f..4f, { "%.1f m".format(it) }) { p.terrainReglage(talus = it) }
+        Text("Talus : distance à l'horizontale pour monter ou descendre de 1 m, entre la plateforme et le sol naturel.", fontSize = 12.sp, color = Color(0xFF455A64))
+    }
+    val e = p.emprise()
+    val fin = t.fini(e)
+    val (lo, hi) = t.minMax(fin)
+    val (deb, rem) = p.terrainVolumes()
+    Text("Cotes du terrain : de %+.2f m à %+.2f m (0,00 = plancher du rez-de-chaussée)".format(lo, hi), fontSize = 12.sp)
+    if (t.platform) Text("Terrassement : déblai %.1f m³ · remblai %.1f m³".format(deb, rem), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    Chip("Retirer le terrain", false) { p.terrainSupprimer() }
 }
 
 /** Réglages d'une poutre ou d'un garde-corps. p = null : réglages des prochains éléments tracés. */
@@ -1305,7 +1397,8 @@ fun PropsPanel(
         tool == Tool.MOVE -> { title = "Déplacer"; hint = "Faites glisser un élément. Si plusieurs sont choisis, touchez l'un d'eux : tous bougent ensemble. À deux doigts : zoom et déplacement de la vue." }
         choosing -> { title = "Choisir · " + tool.label; hint = "Touchez pour choisir (plusieurs possible). Retouchez pour retirer." }
         tool == Tool.WALL -> { title = "Mur"; hint = "Choisissez la forme puis tracez au doigt" }
-        tool == Tool.SLAB -> { title = p.tplSlab.sub.label; hint = "Choisissez la forme puis tracez" }
+        tool == Tool.SLAB -> { title = p.tplSlab.sub.label; hint = if (p.tplSlab.sub == SlabSub.FONDATION) "Tracez une semelle au doigt, ou posez-les toutes sous les murs en un geste" else "Choisissez la forme puis tracez" }
+        tool == Tool.TERRAIN -> { title = "Terrain"; hint = if (p.terrain.on) "Glissez le doigt pour modeler le relief (deux doigts : zoom et déplacement de la vue)" else "Créez le terrain pour modeler le relief" }
         tool == Tool.SURFACE -> { title = "Gazon, tapis, sols"; hint = "Choisissez la forme puis tracez" }
         tool == Tool.BEAM -> { title = "Poutre"; hint = "Choisissez la forme puis tracez au doigt : la poutre se pose sous le haut des murs de l'étage" }
         tool == Tool.RAIL -> { title = "Garde-corps"; hint = "Tracez-le le long d'un balcon, d'un palier ou d'un escalier" }
@@ -1398,7 +1491,9 @@ fun PropsPanel(
                 ShapeSizeRow(p, tool, forme)
                 if (tool == Tool.BEAM) BarrePanel(p.tplBeam, null) { p.tplBeam = it } else BarrePanel(p.tplRail, null) { p.tplRail = it }
             }
+            tool == Tool.TERRAIN -> TerrainPanel(p)
             tool == Tool.SLAB -> {
+                if (p.tplSlab.sub == SlabSub.FONDATION) FoundPanel(p)
                 FormeRow(forme, Forme.values().filter { it != Forme.LINE }, onForme)
                 ShapeSizeRow(p, tool, forme)
                 SlabPanel(p.tplSlab, p) { p.tplSlab = it }
@@ -2022,6 +2117,7 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
     var panelBig by remember { mutableStateOf(false) }
     var texts3d by remember { mutableStateOf(true) }        // textes écrits sur le plan, visibles en 3D
     var ceil3d by remember { mutableStateOf(Render.ceilings) }     // plafonds visibles en 3D
+    var fond3d by remember { mutableStateOf(Render.fondations) }   // vue fouille : la terre ouverte pour montrer les semelles
     var real3d by remember { mutableStateOf(Render.realistic) }   // rendu réaliste (soleil, ombres, herbe) ou rendu simple
     var pegs3d by remember { mutableStateOf(true) }         // piquets de piquetage, visibles en 3D
     var dims3d by remember { mutableIntStateOf(0) }         // mesures en 3D : 0 aucune, 1 principales, 2 avec le détail des murs
@@ -2169,6 +2265,9 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                         }
                         if (!inside && project.texts.any { it.show != 1 }) FloatChip(Ico.TEXT, "Textes", texts3d) { texts3d = !texts3d }
                         if (project.slabs.any { it.sub == SlabSub.PLAFOND }) FloatChip(Ico.CEILING, "Plafonds", ceil3d) { ceil3d = !ceil3d; Render.ceilings = ceil3d }
+                        val fondOk = !inside && project.slabs.any { it.sub == SlabSub.FONDATION } && project.walls.none { it.lv < 0 }
+                        LaunchedEffect(fondOk) { if (!fondOk && fond3d) { fond3d = false; Render.fondations = false } }
+                        if (fondOk) FloatChip(Ico.FOUND, "Fondations", fond3d) { fond3d = !fond3d; Render.fondations = fond3d }
                         if (!inside && (project.pegs.isNotEmpty() || project.axes.isNotEmpty())) {
                             val lab = if (project.axes.isEmpty()) "Piquets" else if (project.pegs.isEmpty()) "Axes" else "Piquets et axes"
                             FloatChip(Ico.PEG, lab, pegs3d) { pegs3d = !pegs3d }
@@ -2254,6 +2353,7 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                 tool = t
                 pickMode = false
                 if (d.sub != null) project.setSlabSub(d.sub)
+                if (d.sub == SlabSub.FONDATION) project.selectLevel(Fond.niveau(project))
                 if (t != Tool.SELECT && t != Tool.MOVE && t != Tool.DUPLICATE && t != Tool.TRANSFORM) project.sel = null
                 if (t != Tool.MEASURE) project.clearMeasures()
             }
@@ -2310,6 +2410,16 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
     var moving by remember { mutableStateOf(false) }
     var square by remember { mutableStateOf(false) }
     var vs by remember { mutableStateOf(IntSize.Zero) }
+    var brush by remember { mutableStateOf<Offset?>(null) }       // outil Terrain : où se trouve le pinceau (m)
+    // outil Terrain : le plan montre tout le terrain avec son maillage ; à la sortie, l'affichage normal revient
+    LaunchedEffect(tool.name + p.terrain.on) {
+        p.terrainEdit = tool == Tool.TERRAIN && p.terrain.on
+        if (p.terrainEdit && vs.width > 0) {
+            val (s, ox, oy) = Render.fitPlan(p, vs.width.toFloat(), vs.height.toFloat())
+            scale = s.coerceIn(15f, 300f); off = Offset(ox, oy)
+        }
+    }
+    DisposableEffect(Unit) { onDispose { p.terrainEdit = false } }
     // un axe commencé (premier point posé) s'abandonne quand on change d'outil
     LaunchedEffect(tool) {
         if (tool != Tool.PEG) p.axePending = null
@@ -2475,6 +2585,27 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                         scale = ns
                     }
                     selecting -> { }       // les touchers sont traités par l'observateur ci-dessus (double toucher compris)
+                    tool == Tool.TERRAIN -> awaitEachGesture {
+                        // un doigt : le pinceau modèle le terrain (un seul « Retour » pour tout le geste) ; un second doigt : zoom, rien ne change
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var started = false
+                        val slopT = viewConfiguration.touchSlop
+                        do {
+                            val ev = awaitPointerEvent()
+                            if (ev.changes.count { it.pressed } >= 2) break
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!started && ((ch.position - down.position).getDistance() > slopT || !ch.pressed)) {
+                                started = true
+                                p.terrainDebut()
+                                val w0 = toW(down.position); p.terrainPinceau(w0.x, w0.y)
+                            }
+                            if (started && ch.pressed) {
+                                val w = toW(ch.position); p.terrainPinceau(w.x, w.y); brush = w
+                                ch.consume()
+                            }
+                        } while (ev.changes.any { it.pressed })
+                        brush = null
+                    }
                     tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE || tool == Tool.BEAM || tool == Tool.RAIL -> detectDragGestures(
                         onDragStart = { o ->
                             val w = toW(o); val (x, y) = p.snap(w.x, w.y)
@@ -2542,7 +2673,10 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
         ) {
             val vc = toW(Offset(size.width / 2f, size.height / 2f))
             p.viewCenter = vc.x to vc.y
-            drawIntoCanvas { Render.plan(it.nativeCanvas, p, size.width, size.height, scale, off.x, off.y, draft, p.multi, if (p.subtractOn) 0x88D32F2F.toInt() else 0x881E88E5.toInt(), true) }
+            drawIntoCanvas {
+                Render.plan(it.nativeCanvas, p, size.width, size.height, scale, off.x, off.y, draft, p.multi, if (p.subtractOn) 0x88D32F2F.toInt() else 0x881E88E5.toInt(), true)
+                brush?.let { b -> Render.pinceau(it.nativeCanvas, b.x * scale + off.x, b.y * scale + off.y, p.terrainRayon * scale) }
+            }
         }
         // en haut à gauche : le niveau (menu déroulant) puis, en dessous, de petits bandeaux d'une ligne
         Column(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 56.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
