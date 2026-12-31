@@ -11,7 +11,7 @@ enum class Ico {
     SELECT, MOVE, PAN, ERASE, WALL, COLUMN, SLAB, DOOR, WINDOW, STAIR, ENTRY, SURFACE, DECO, TEXT, PEG,
     IMAGE, UNDO, TRASH, SAVE, EXPORT, FOLDER, PLAN2D, CUBE, FACADE, ROOF,
     ZOOM_IN, ZOOM_OUT, FIT, PLUS, MINUS, CHECK, SCAN, FLIP, COPY, CLOSE, LEVELS, RULER, REDO, MORE, FULL, ARROW, CHEV,
-    EDIT, TRANSFORM, DRAW, TRIM, GRID, BEAM, RAIL, BALCONY, TERRACE, CEILING, SHAPES, DOC, CALQUES, LOCK, SUN, FOUND, TERRAIN
+    EDIT, TRANSFORM, DRAW, TRIM, GRID, BEAM, RAIL, BALCONY, TERRACE, CEILING, SHAPES, DOC, CALQUES, LOCK, SUN, FOUND, TERRAIN, SECTION
 }
 
 object Icons {
@@ -283,6 +283,12 @@ object Icons {
                 curve(2f, 19f, 6f, 19f, 8f, 6f, 12f, 6f, 16f, 6f, 18f, 19f, 22f, 19f)
                 curve(6.5f, 19f, 8.5f, 19f, 9.5f, 11.5f, 12f, 11.5f, 14.5f, 11.5f, 15.5f, 19f, 17.5f, 19f)
                 line(2f, 19f, 22f, 19f)
+            }
+            Ico.SECTION -> {
+                // un trait de coupe : ligne en traits-points, bouts épaissis, flèches qui montrent le côté regardé
+                line(2.5f, 17f, 8f, 17f); dot(11f, 17f, 1.1f); line(14f, 17f, 21.5f, 17f)
+                line(3.5f, 17f, 3.5f, 6.5f); poly(true, true, 3.5f, 3.5f, 1.3f, 8f, 5.7f, 8f)
+                line(20.5f, 17f, 20.5f, 6.5f); poly(true, true, 20.5f, 3.5f, 18.3f, 8f, 22.7f, 8f)
             }
             Ico.LOCK -> {
                 // un cadenas

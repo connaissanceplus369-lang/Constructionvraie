@@ -557,6 +557,8 @@ object Render {
             drawAxes2d(c, p, u, s, sels, { v -> sx(v) }, { v -> sy(v) })
             drawPegs2d(c, p, lvl, u, sels, { v -> sx(v) }, { v -> sy(v) })
         }
+        // traits de coupe (A–A, B–B…) : visibles à tous les niveaux
+        if (on(Calque.COUPES)) drawCoupes2d(c, p, u, s, sels, { v -> sx(v) }, { v -> sy(v) })
         // étiquettes des semelles : par-dessus les murs et les ouvertures
         if (fondLbls.isNotEmpty()) {
             val fp = paint(0xFF4E342E.toInt()).apply { textSize = 15f * u; textAlign = Paint.Align.CENTER }
@@ -878,6 +880,61 @@ object Render {
         }
         if (pend != null) {
             c.drawCircle(sx(pend.first), sy(pend.second), 8f * u, paint(red))
+            c.drawCircle(sx(pend.first), sy(pend.second), 8f * u, paint(Color.WHITE, Paint.Style.STROKE, 2.5f * u))
+        }
+    }
+
+    /**
+     * Traits de coupe : ligne en traits-points rouge sombre, bouts épaissis, une flèche à chaque bout qui montre le côté regardé,
+     * et une bulle lettrée (A, B…) au-delà de chaque bout. Le trait choisi est entouré de bleu.
+     */
+    private fun drawCoupes2d(c: Canvas, p: Project, u: Float, s: Float, sels: List<Sel>, sx: (Float) -> Float, sy: (Float) -> Float) {
+        val pend = p.coupePending
+        if (p.coupes.isEmpty() && pend == null) return
+        val col = 0xFF8E0000.toInt()
+        val line = paint(col, Paint.Style.STROKE, 1.8f * u).apply { pathEffect = DashPathEffect(floatArrayOf(22f * u, 5f * u, 3f * u, 5f * u), 0f) }
+        val thick = paint(col, Paint.Style.STROKE, 5f * u)
+        val arrow = paint(col, Paint.Style.STROKE, 3f * u)
+        val head = paint(col)
+        val hi = paint(0xFF1E88E5.toInt(), Paint.Style.STROKE, 4f * u)
+        val su = s / u
+        val br = max(14f * u, 11f)
+        val ring = paint(col, Paint.Style.STROKE, 2.2f * u)
+        for (k in p.coupes) {
+            val g = p.coupeGeo(k, su)
+            val x1 = sx(k.x1); val y1 = sy(k.y1); val x2 = sx(k.x2); val y2 = sy(k.y2)
+            val l = hypot(x2 - x1, y2 - y1)
+            if (l < 2f) continue
+            val dx = (x2 - x1) / l; val dy = (y2 - y1) / l
+            val selected = Sel.K(k.id) in sels
+            if (selected) c.drawLine(x1, y1, x2, y2, hi)
+            c.drawLine(x1, y1, x2, y2, line)
+            val tk = min(20f * u, l / 3)
+            c.drawLine(x1, y1, x1 + dx * tk, y1 + dy * tk, thick); c.drawLine(x2 - dx * tk, y2 - dy * tk, x2, y2, thick)
+            // flèches du regard
+            val vx = g[8]; val vy = g[9]
+            for ((px, py, tx, ty) in listOf(listOf(x1, y1, sx(g[4]), sy(g[5])), listOf(x2, y2, sx(g[6]), sy(g[7])))) {
+                c.drawLine(px, py, tx, ty, arrow)
+                val hl = 11f * u; val hw = 6.5f * u
+                val tri = Path()
+                tri.moveTo(tx + vx * 3f * u, ty + vy * 3f * u)
+                tri.lineTo(tx - vx * hl - vy * hw, ty - vy * hl + vx * hw)
+                tri.lineTo(tx - vx * hl + vy * hw, ty - vy * hl - vx * hw)
+                tri.close()
+                c.drawPath(tri, head)
+            }
+            // bulles
+            for ((bx, by) in listOf(sx(g[0]) to sy(g[1]), sx(g[2]) to sy(g[3]))) {
+                val tp = paint(0xFF263238.toInt()).apply { textSize = br * (if (k.nom.length > 2) 0.85f else 1.15f); textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+                val hw = max(br, tp.measureText(k.nom) / 2 + 5f * u)
+                val rc = RectF(bx - hw, by - br, bx + hw, by + br)
+                c.drawRoundRect(rc, br, br, paint(Color.WHITE)); c.drawRoundRect(rc, br, br, ring)
+                c.drawText(k.nom, bx, by + tp.textSize * 0.35f, tp)
+                if (selected) c.drawRoundRect(RectF(rc.left - 4f * u, rc.top - 4f * u, rc.right + 4f * u, rc.bottom + 4f * u), br + 4f * u, br + 4f * u, hi)
+            }
+        }
+        if (pend != null) {
+            c.drawCircle(sx(pend.first), sy(pend.second), 8f * u, paint(col))
             c.drawCircle(sx(pend.first), sy(pend.second), 8f * u, paint(Color.WHITE, Paint.Style.STROKE, 2.5f * u))
         }
     }

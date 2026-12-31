@@ -1266,7 +1266,7 @@ fun FormeRow(sel: Forme, options: List<Forme>, onPick: (Forme) -> Unit) {
 }
 
 /** Outils dont on peut choisir plusieurs éléments d'un coup (avec « Choisir » dans le panneau de l'outil). */
-private val PICKABLE = setOf(Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.COLUMN, Tool.DOOR, Tool.WINDOW, Tool.STAIR, Tool.ENTRY, Tool.DECO, Tool.TEXT, Tool.PEG, Tool.DRAW, Tool.BEAM, Tool.RAIL)
+private val PICKABLE = setOf(Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.COLUMN, Tool.DOOR, Tool.WINDOW, Tool.STAIR, Tool.ENTRY, Tool.DECO, Tool.TEXT, Tool.PEG, Tool.DRAW, Tool.BEAM, Tool.RAIL, Tool.SECTION)
 
 /** Tout choisir / Aucun, et choisir d'un coup tous les murs, toutes les portes, toutes les fenêtres… du niveau. */
 @Composable
@@ -1275,7 +1275,7 @@ fun SelectionBar(p: Project, tool: Tool) {
     val n = p.countKind(kind)
     val kinds = listOf(
         Tool.WALL to "Murs", Tool.DOOR to "Portes", Tool.WINDOW to "Fenêtres", Tool.COLUMN to "Poteaux", Tool.SLAB to "Dalles",
-        Tool.SURFACE to "Gazon", Tool.DECO to "Objets", Tool.STAIR to "Escaliers", Tool.ENTRY to "Marches", Tool.TEXT to "Textes", Tool.DRAW to "Dessins", Tool.BEAM to "Poutres", Tool.RAIL to "Garde-corps", Tool.PEG to (if (p.pegMode == 1) "Axes" else "Piquets")
+        Tool.SURFACE to "Gazon", Tool.DECO to "Objets", Tool.STAIR to "Escaliers", Tool.ENTRY to "Marches", Tool.TEXT to "Textes", Tool.DRAW to "Dessins", Tool.BEAM to "Poutres", Tool.RAIL to "Garde-corps", Tool.PEG to (if (p.pegMode == 1) "Axes" else "Piquets"), Tool.SECTION to "Coupes"
     )
     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Chip("Tout choisir ($n)", false) { p.selectKind(kind) }
@@ -1390,6 +1390,7 @@ fun PropsPanel(
         sel is Sel.L -> { title = "Texte choisi"; deletable = true }
         sel is Sel.P -> { title = "Piquet " + (p.pegs.firstOrNull { it.id == sel.id }?.name ?: "") + " choisi"; deletable = true }
         sel is Sel.X -> { title = "Axe " + (p.axes.firstOrNull { it.id == sel.id }?.name ?: "") + " choisi"; deletable = true }
+        sel is Sel.K -> { title = "Coupe " + (p.coupes.firstOrNull { it.id == sel.id }?.nom ?: "") + " choisie"; deletable = true }
         sel is Sel.B -> { title = if (p.barres.firstOrNull { it.id == sel.id }?.kind == BarKind.GARDE_CORPS) "Garde-corps choisi" else "Poutre choisie"; deletable = true }
         sel is Sel.G -> { title = when (p.drawings.firstOrNull { it.id == sel.id }?.kind) { DKind.ARC -> "Arc choisi"; DKind.HATCH -> "Hachure choisie"; else -> "Polyligne choisie" }; deletable = true }
         sel is Sel.T -> { title = if (p.stairs.firstOrNull { it.id == sel.id }?.kind?.entry == true) "Marches d'entrée choisies" else "Escalier choisi"; deletable = true }
@@ -1414,6 +1415,7 @@ fun PropsPanel(
             }
         }
         tool == Tool.PEG && p.pegMode == 1 -> { title = "Axes"; hint = "Touchez un mur pour tirer son axe (au centre du mur). Touchez deux points dans le vide pour tracer un axe libre. Touchez une bulle ou une ligne pour la choisir, retouchez-la pour la renommer. Touchez une cote pour changer l'intervalle : les murs suivent." }
+        tool == Tool.SECTION -> { title = "Coupe"; hint = "Touchez deux points du plan : le trait de coupe se trace. La flèche montre le côté regardé. Touchez un trait pour le choisir, retouchez-le pour le renommer, puis « Voir la coupe »." }
         tool == Tool.PEG -> { title = "Piquet"; hint = "Touchez l'extrémité d'un mur pour y planter un piquet (A, B, C…). Touchez un piquet pour le choisir, retouchez-le pour le renommer." }
         tool == Tool.COLUMN -> { title = "Poteaux"; hint = "Style des nouveaux poteaux" }
         tool == Tool.DOOR -> { title = "Portes"; hint = "Style des nouvelles portes" }
@@ -1429,7 +1431,7 @@ fun PropsPanel(
     ) {
         Text(title, Modifier.weight(1f).clickable { onOpen(!open) }.padding(vertical = 6.dp), fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         if (deletable) {
-            if (sel !is Sel.X) MiniIcon(Ico.COPY, Color(0xFF0D2A6B)) { Toast.makeText(ctxP, p.duplicateSelection(0.5f, 0.5f), Toast.LENGTH_SHORT).show() }
+            if (sel !is Sel.X && sel !is Sel.K) MiniIcon(Ico.COPY, Color(0xFF0D2A6B)) { Toast.makeText(ctxP, p.duplicateSelection(0.5f, 0.5f), Toast.LENGTH_SHORT).show() }
             MiniIcon(Ico.TRASH, Color(0xFFD32F2F)) { p.deleteSel() }
         }
         if (open) {
@@ -1475,8 +1477,10 @@ fun PropsPanel(
             sel is Sel.B -> p.barres.firstOrNull { it.id == sel.id }?.let { BarrePanel(it, p) { n -> p.updateBarre(n) } }
             sel is Sel.P -> PegPanel(p, p.pegs.firstOrNull { it.id == sel.id }, tool == Tool.PEG && !choosing)
             sel is Sel.X -> AxePanel(p, p.axes.firstOrNull { it.id == sel.id }, tool == Tool.PEG && !choosing)
+            sel is Sel.K -> CoupePanel(p, p.coupes.firstOrNull { it.id == sel.id }, tool == Tool.SECTION && !choosing)
             tool == Tool.SELECT || tool == Tool.MOVE || choosing -> {}
             tool == Tool.PEG && p.pegMode == 1 -> AxePanel(p, null, false)
+            tool == Tool.SECTION -> CoupePanel(p, null, false)
             tool == Tool.PEG -> PegPanel(p, null, false)
             tool == Tool.DRAW -> DrawPanel(p)
             tool == Tool.WALL -> {
@@ -1850,6 +1854,84 @@ fun AxePanel(p: Project, sel: Axe?, showPad: Boolean) {
     }
 }
 
+/**
+ * Outil Coupe : un trait tracé sur le plan (deux points) et une flèche qui montre le côté regardé. « Voir la coupe » ouvre le dessin technique
+ * (surfaces coupées hachurées, niveaux, cotes) dans l'onglet Façades.
+ */
+@Composable
+fun CoupePanel(p: Project, sel: Coupe?, showPad: Boolean) {
+    val ctx = LocalContext.current
+    if (sel != null) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Coupe " + sel.nom + "–" + sel.nom + " · %.2f m".format(sel.len), Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Chip("Renommer", false) { p.coupeDialog = CoupeDlg(sel.id, sel.nom) }
+        }
+        Text("On regarde vers " + Coupes.regardVers(Coupes.vueCoupe(sel)) + " : c'est le côté où pointent les flèches.", fontSize = 12.sp, color = Color(0xFF455A64))
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Chip("Voir la coupe", true) { p.coupeVoir = sel.id }
+            Chip("Changer de côté", false) { p.coupeFlip(sel.id) }
+            Chip("Allonger", false) { p.coupeAllonger(sel.id, 0.5f) }
+            Chip("Raccourcir", false) { p.coupeAllonger(sel.id, -0.5f) }
+        }
+        if (showPad) {
+            MovePad(p)
+            Text("Les flèches glissent le trait de coupe.", fontSize = 12.sp, color = Color(0xFF455A64))
+        }
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Chip("Proposer deux coupes", false) {
+            val n = p.coupesAuto()
+            Toast.makeText(ctx, if (n > 0) "$n coupes tracées au milieu du bâtiment" else "Dessinez d'abord le bâtiment", Toast.LENGTH_SHORT).show()
+        }
+        if (p.coupes.isNotEmpty()) Chip("Retirer toutes les coupes (${p.coupes.size})", false) {
+            val n = p.clearCoupes()
+            Toast.makeText(ctx, if (n == 1) "1 coupe retirée" else "$n coupes retirées", Toast.LENGTH_SHORT).show()
+        }
+    }
+    if (p.coupes.isNotEmpty()) {
+        Spacer(Modifier.height(4.dp))
+        Text("Coupes du projet", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        p.coupes.forEach { k ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Coupe " + k.nom + "–" + k.nom + " · regard vers " + Coupes.regardVers(Coupes.vueCoupe(k)), Modifier.weight(1f), fontSize = 13.sp)
+                Chip("Voir", false) { p.coupeVoir = k.id }
+            }
+        }
+    } else {
+        Text("Aucune coupe pour le moment. Touchez deux points du plan, ou proposez-en deux au milieu du bâtiment.", fontSize = 12.sp, color = Color(0xFF455A64))
+    }
+}
+
+/** Fenêtre pour donner un nom à une coupe (une lettre ou un chiffre, 3 caractères au maximum). */
+@Composable
+fun CoupeDialog(p: Project, dlg: CoupeDlg) {
+    var name by remember(dlg) { mutableStateOf(dlg.initial) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(dlg) { try { focus.requestFocus() } catch (e: Exception) { } }
+    AlertDialog(
+        onDismissRequest = { p.coupeDialog = null },
+        title = { Text("Nom de la coupe") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it.take(3) }, modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    minLines = 1, maxLines = 1, label = { Text("Lettre ou chiffre") }, placeholder = { Text("Ex. : A") }
+                )
+                Spacer(Modifier.height(6.dp))
+                Text("3 caractères au maximum. Le même nom s'affiche aux deux bouts du trait et sur la feuille de coupe.", fontSize = 12.sp, color = Color(0xFF455A64))
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val d = p.coupeDialog
+                p.coupeDialog = null
+                if (d != null) p.renameCoupe(d.id, name)
+            }) { Text("Valider") }
+        },
+        dismissButton = { TextButton(onClick = { p.coupeDialog = null }) { Text("Annuler") } }
+    )
+}
+
 /** Fenêtre pour donner un nom à un axe (une lettre, un chiffre ou un nom court, 4 caractères au maximum). */
 @Composable
 fun AxeDialog(p: Project, dlg: AxeDlg) {
@@ -2109,6 +2191,11 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
     var moveTick by remember { mutableIntStateOf(0) }
     var lum3d by remember { mutableStateOf(false) }          // panneau de lumière ouvert
     var facade by remember { mutableIntStateOf(0) }
+    var facMode by remember { mutableIntStateOf(0) }         // onglet Façades : 0 = rendu 3D, 1 = élévations (dessin technique), 2 = coupes
+    var coupeSel by remember { mutableLongStateOf(0L) }       // coupe montrée (0 = la première)
+    LaunchedEffect(project.coupeVoir) {
+        if (project.coupeVoir != 0L) { facMode = 2; coupeSel = project.coupeVoir; tab = 2; project.coupeVoir = 0L }
+    }
     var menu by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
     var full by remember { mutableStateOf(false) }          // plein écran : le plan seul, sans aucune barre
@@ -2194,6 +2281,12 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                         DropdownMenuItem(text = { Text("4 façades (images)") }, onClick = {
                             menu = false
                             toast(FACADES.all { (n, a) -> Export.savePng(ctx, Export.facadeBitmap(project, n, a), "facade_$n", projName) }, imgDir)
+                        })
+                        DropdownMenuItem(text = { Text("Élévations et coupes (images)") }, onClick = {
+                            menu = false
+                            val ok1 = FACADES.indices.all { i -> Export.savePng(ctx, Export.elevationBitmap(project, i), "elevation_" + FACADES[i].first, projName) }
+                            val ok2 = project.coupes.toList().all { k -> Export.savePng(ctx, Export.coupeBitmap(project, k), "coupe_" + k.nom.filter { it.isLetterOrDigit() }.ifEmpty { "x" }, projName) }
+                            toast(ok1 && ok2, imgDir)
                         })
                         DropdownMenuItem(text = { Text("Projet complet (PDF)") }, onClick = {
                             menu = false; toast(Export.savePdf(ctx, project, cam, projName), docDir)
@@ -2327,9 +2420,44 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                 }
                 2 -> Column(Modifier.fillMaxSize()) {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FACADES.forEachIndexed { i, f -> Chip("Façade " + f.first, facade == i) { facade = i } }
+                        Chip("Façades", facMode == 0) { facMode = 0 }
+                        Chip("Élévations", facMode == 1) { facMode = 1 }
+                        Chip("Coupes", facMode == 2) { facMode = 2 }
                     }
-                    Scene(project, Cam3D(ViewMode.FACADE, FACADES[facade].second, 0f, 1f), Modifier.weight(1f).fillMaxWidth())
+                    when (facMode) {
+                        0 -> {
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FACADES.forEachIndexed { i, f -> Chip("Façade " + f.first, facade == i) { facade = i } }
+                            }
+                            Scene(project, Cam3D(ViewMode.FACADE, FACADES[facade].second, 0f, 1f), Modifier.weight(1f).fillMaxWidth())
+                        }
+                        1 -> {
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FACADES.forEachIndexed { i, f -> Chip(f.first, facade == i) { facade = i } }
+                            }
+                            val doc = remember(facade) { Coupes.docElevation(project, facade) }
+                            CoupeView(doc, Modifier.weight(1f).fillMaxWidth())
+                        }
+                        else -> {
+                            val liste = project.coupes.toList()
+                            val k = liste.firstOrNull { it.id == coupeSel } ?: liste.firstOrNull()
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                liste.forEach { c -> Chip("Coupe " + c.nom + "–" + c.nom, k?.id == c.id) { coupeSel = c.id } }
+                                Chip(if (liste.isEmpty()) "Proposer deux coupes" else "+ Deux coupes", false) {
+                                    val n = project.coupesAuto()
+                                    if (n == 0) Toast.makeText(ctx, "Dessinez d'abord le bâtiment", Toast.LENGTH_SHORT).show() else coupeSel = project.coupes.lastOrNull()?.id ?: 0L
+                                }
+                            }
+                            if (k == null) {
+                                Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                                    Text("Aucune coupe pour le moment. Proposez-en deux au milieu du bâtiment, ou tracez un trait de coupe avec l'outil « Coupe » (menu Annoter) sur le plan.", fontSize = 14.sp, color = Color(0xFF455A64))
+                                }
+                            } else {
+                                val doc = remember(k) { Coupes.doc(project, k) }
+                                CoupeView(doc, Modifier.weight(1f).fillMaxWidth())
+                            }
+                        }
+                    }
                 }
                 3 -> Column(Modifier.fillMaxSize()) {
                     Scene(project, roofCam, Modifier.weight(1f).fillMaxWidth(), gestureRoof, 0, true, true, Render.realistic, moving)
@@ -2362,6 +2490,7 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
     project.textDialog?.let { TextDialog(project, it) }
     project.pegDialog?.let { PegDialog(project, it) }
     project.axeDialog?.let { AxeDialog(project, it) }
+    project.coupeDialog?.let { CoupeDialog(project, it) }
     project.gapDialog?.let { GapDialog(project, it) }
     project.regleDialog?.let { RegleDialog(project, it) }
 }
@@ -2369,6 +2498,41 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
 /**
  * La vue 3D. Un doigt : onGesture(1, déplacement, 1) ; deux doigts : onGesture(2, déplacement du centre, rapport de zoom). draft : image simplifiée pendant un geste.
  */
+/** Dessin technique d'une coupe ou d'une élévation : deux doigts pour agrandir et déplacer. */
+@Composable
+fun CoupeView(doc: Doc, modifier: Modifier) {
+    var zoom by remember(doc) { mutableFloatStateOf(1f) }
+    var off by remember(doc) { mutableStateOf(Offset.Zero) }
+    var box by remember { mutableStateOf(IntSize.Zero) }
+    Box(modifier) {
+        Canvas(
+            Modifier.fillMaxSize().clipToBounds().onSizeChanged { box = it }.pointerInput(doc) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    do {
+                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        val pan = ev.calculatePan(); val z = ev.calculateZoom()
+                        if (z != 1f || pan != Offset.Zero) {
+                            val ns = (zoom * z).coerceIn(1f, 8f)
+                            val ctr = Offset(box.width / 2f, box.height / 2f)
+                            off = ctr - (ctr - off) * (ns / zoom) + pan; zoom = ns
+                        }
+                        ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                    } while (ev.changes.any { it.pressed })
+                }
+            }
+        ) {
+            drawIntoCanvas {
+                val c = it.nativeCanvas
+                c.save(); c.translate(off.x, off.y); c.scale(zoom, zoom)
+                CoupesDessin.tracer(c, doc, size.width, size.height)
+                c.restore()
+            }
+        }
+        if (zoom > 1.01f) Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) { FloatChip(null, "Recadrer", false) { zoom = 1f; off = Offset.Zero } }
+    }
+}
+
 @Composable
 fun Scene(
     p: Project, cam: Cam3D, modifier: Modifier, onGesture: (Int, Offset, Float, IntSize) -> Unit = { _, _, _, _ -> },
@@ -2423,6 +2587,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
     // un axe commencé (premier point posé) s'abandonne quand on change d'outil
     LaunchedEffect(tool) {
         if (tool != Tool.PEG) p.axePending = null
+        if (tool != Tool.SECTION) p.coupePending = null
         if (tool != Tool.DRAW) p.drawCancel()
         if (tool != Tool.TRIM) p.trimFirst = null
         if (tool != Tool.MEASURE) p.reglePending = null
@@ -2477,6 +2642,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
         val w = toW(o)
         if (pickNow && tool in PICKABLE) {
             if (tool == Tool.PEG && p.pegMode == 1) p.toggleTouch(p.axeSelAt(w.x, w.y, scale / pxU()))
+            else if (tool == Tool.SECTION) p.toggleTouch(p.coupeSelAt(w.x, w.y, scale / pxU()))
             else p.toggleTouch(p.pick(w.x, w.y, only = tool))
             return
         }
@@ -2489,6 +2655,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
             Tool.TEXT -> p.textTap(w.x, w.y)
             Tool.DRAW -> p.drawTap(w.x, w.y)?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
             Tool.TRIM -> Toast.makeText(ctx, p.trimTap(w.x, w.y), Toast.LENGTH_SHORT).show()
+            Tool.SECTION -> p.coupeTap(w.x, w.y, scale / pxU())?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
             Tool.PEG -> if (p.pegMode == 1) {
                 p.axeTap(w.x, w.y, maxOf(0.3f, (26f * dens) / scale), scale / (minOf(vs.width, vs.height).coerceAtLeast(1) / 900f))
                     ?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
@@ -2508,7 +2675,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
     /** Double toucher sur un élément : son outil devient l'outil actif et l'élément est choisi, sans repasser par la barre d'outils. */
     fun doubleTap(o: Offset) {
         val w = toW(o)
-        val hit = p.pick(w.x, w.y) ?: p.axeSelAt(w.x, w.y, scale / pxU()) ?: return
+        val hit = p.pick(w.x, w.y) ?: p.axeSelAt(w.x, w.y, scale / pxU()) ?: p.coupeSelAt(w.x, w.y, scale / pxU()) ?: return
         val t = p.toolFor(hit) ?: return
         p.selectForTool(hit)
         pickToolNow(t)
@@ -2723,6 +2890,9 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                         val t = p.axeThickness(a)
                         "Axe " + a.name + " · %.2f m".format(hypot(a.x2 - a.x1, a.y2 - a.y1)) + (if (t > 0f) " · mur de " + cmTxt(t) + " cm" else " · axe libre")
                     }
+                    is Sel.K -> p.coupes.firstOrNull { it.id == ss.id }?.let { k ->
+                        "Coupe " + k.nom + "–" + k.nom + " · %.2f m".format(k.len) + " · regard vers " + Coupes.regardVers(Coupes.vueCoupe(k))
+                    }
                     is Sel.B -> p.barres.firstOrNull { it.id == ss.id }?.let { b ->
                         if (b.kind == BarKind.POUTRE) "Poutre %d × %d cm · Long. %s · dessous à %.2f m".format((b.w * 100).roundToInt(), (b.h * 100).roundToInt(), fmtM(b.len, p.mmOn), b.z)
                         else "Garde-corps %s · H %.2f m · Long. %s".format(b.style.label.lowercase(), b.h, fmtM(b.len, p.mmOn))
@@ -2819,6 +2989,8 @@ fun DocumentsScreen(p: Project, projName: String) {
     var reperes by remember { mutableStateOf(true) }
     var tableaux by remember { mutableStateOf(true) }
     var facades by remember { mutableStateOf(false) }
+    var elevations by remember { mutableStateOf(false) }
+    var coupesOn by remember { mutableStateOf(true) }
     var apercu by remember { mutableStateOf(false) }
     var feuille by remember { mutableIntStateOf(0) }
     var apercuBmp by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -2829,9 +3001,9 @@ fun DocumentsScreen(p: Project, projName: String) {
     val utilisee = Dossier.echelleUtilisee(p, ct.papier, ct.echelle)
     val opt = DossierOpt(
         papier = ct.papier, echelle = ct.echelle, cotes = cotes, surfaces = surfaces, reperes = reperes,
-        tableaux = tableaux, facades = facades, date = Export.dateDuJour()
+        tableaux = tableaux, facades = facades, date = Export.dateDuJour(), coupes = coupesOn, elevations = elevations
     )
-    val cleFeuilles = listOf<Any>(ct.papier, ct.echelle, cotes, surfaces, reperes, tableaux, facades, rev)
+    val cleFeuilles = listOf<Any>(ct.papier, ct.echelle, cotes, surfaces, reperes, tableaux, facades, elevations, coupesOn, rev)
     val titres = remember(cleFeuilles) { Dossier.feuilles(p, projName, opt).map { it.titre } }
     val niveaux = remember(rev) { p.niveauxUtiles() }
     val pieces = remember(rev) { niveaux.map { it to p.pieces(it) } }
@@ -2840,7 +3012,7 @@ fun DocumentsScreen(p: Project, projName: String) {
     val feuilleVue = feuille.coerceIn(0, (titres.size - 1).coerceAtLeast(0))
 
     // L'aperçu se dessine hors de la composition : le dessin d'une feuille change brièvement des réglages du plan, puis les remet.
-    LaunchedEffect(listOf<Any>(apercu, feuilleVue, ct, cotes, surfaces, reperes, tableaux, facades, rev)) {
+    LaunchedEffect(listOf<Any>(apercu, feuilleVue, ct, cotes, surfaces, reperes, tableaux, facades, elevations, coupesOn, rev)) {
         apercuBmp = if (apercu) try { Export.dossierBitmap(p, projName, opt, feuilleVue) } catch (e: Throwable) { null } else null
     }
 
@@ -2893,6 +3065,8 @@ fun DocumentsScreen(p: Project, projName: String) {
             ChipGroup(null, listOf("Cotes automatiques" to cotes), 1) { cotes = !cotes }
             ChipGroup(null, listOf("Tableaux (surfaces, portes et fenêtres)" to tableaux), 1) { tableaux = !tableaux }
             ChipGroup(null, listOf("Quatre façades" to facades), 1) { facades = !facades }
+            ChipGroup(null, listOf("Quatre élévations (dessin technique)" to elevations), 1) { elevations = !elevations }
+            if (p.coupes.isNotEmpty()) ChipGroup(null, listOf("Coupes (${p.coupes.size})" to coupesOn), 1) { coupesOn = !coupesOn }
         }
 
         DocCard("Dossier en PDF", "${titres.size} feuille" + (if (titres.size > 1) "s" else "") + " · " + (if (ct.papier == 1) "A3" else "A4") + " · échelle 1:$utilisee") {

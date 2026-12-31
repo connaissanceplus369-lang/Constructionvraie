@@ -44,6 +44,10 @@ object Export {
     fun view3dBitmap(p: Project, cam: Cam3D, dims: Int = 0, texts: Boolean = true, pegs: Boolean = true) = bmp({ c, w, h -> Render.view3d(c, p, w, h, cam, dims, texts, pegs) }, "Vue 3D")
     fun facadeBitmap(p: Project, name: String, yaw: Float) = bmp({ c, w, h -> Render.view3d(c, p, w, h, yaw, 0f, 1f, true) }, "Façade $name")
 
+    /** Coupe (A–A…) ou élévation : le dessin technique en image. */
+    fun coupeBitmap(p: Project, k: Coupe) = bmp({ c, w, h -> CoupesDessin.coupe(c, p, k, w, h) }, "")
+    fun elevationBitmap(p: Project, cote: Int) = bmp({ c, w, h -> CoupesDessin.elevation(c, p, cote, w, h) }, "")
+
     fun savePng(ctx: Context, b: Bitmap, name: String, folder: String): Boolean {
         val v = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, "${folder}_${name}_${System.currentTimeMillis()}.png")
@@ -65,6 +69,7 @@ object Export {
         for (k in pegLevels) pages += ("Piquetage" + (if (pegLevels.size > 1) " – " + levelName(k) else "")) to { c: Canvas, w: Float, h: Float -> drawPegSheet(p, k, c, w, h) }
         if (!only2D) pages += "Vue 3D" to { c: Canvas, w: Float, h: Float -> Render.view3d(c, p, w, h, cam) }
         if (!only2D) for ((n, a) in FACADES) pages += "Façade $n" to { c: Canvas, w: Float, h: Float -> Render.view3d(c, p, w, h, a, 0f, 1f, true) }
+        if (!only2D) for (k in p.coupes.toList()) pages += Coupes.titreCoupe(k) to { c: Canvas, w: Float, h: Float -> CoupesDessin.coupe(c, p, k, w, h) }
         val doc = PdfDocument()
         val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF263238.toInt(); textSize = 22f; isFakeBoldText = true }
         pages.forEachIndexed { i, (title, draw) ->

@@ -16,7 +16,7 @@ enum class Tool(val label: String) {
     SELECT("Sélection"), MOVE("Déplacer"), PAN("Vue"), WALL("Mur"), SLAB("Dalle"), SURFACE("Gazon/Tapis"),
     COLUMN("Poteau"), DOOR("Porte"), WINDOW("Fenêtre"), STAIR("Escalier"), ENTRY("Marches"), DECO("Déco"), ERASE("Gomme"),
     DUPLICATE("Dupliquer"), MEASURE("Règle"), TEXT("Texte"), PEG("Piquet"), TRANSFORM("Transformer"),
-    DRAW("Dessin"), TRIM("Ajuster"), BEAM("Poutre"), RAIL("Garde-corps"), TERRAIN("Terrain")
+    DRAW("Dessin"), TRIM("Ajuster"), BEAM("Poutre"), RAIL("Garde-corps"), TERRAIN("Terrain"), SECTION("Coupe")
 }
 
 /** Façons d'aligner plusieurs éléments les uns sur les autres. */
@@ -437,6 +437,8 @@ sealed class Sel {
     data class X(val id: Long) : Sel()
     data class G(val id: Long) : Sel()
     data class B(val id: Long) : Sel()
+    /** Trait de coupe (coupe A–A). */
+    data class K(val id: Long) : Sel()
 }
 
 val FACADES = listOf("Sud" to 0f, "Ouest" to (PI / 2).toFloat(), "Nord" to PI.toFloat(), "Est" to (3 * PI / 2).toFloat())
@@ -499,6 +501,7 @@ enum class Calque(val label: String, val aide: String) {
     DESSINS("Dessins", "Traits, arcs et hachures"),
     COTES("Cotes et règles", "Règles posées, mesures et cotes automatiques"),
     PIQUETS("Piquets et axes", "Piquetage de chantier"),
+    COUPES("Traits de coupe", "Traits de coupe A–A avec leur flèche de regard"),
     SURFACES("Surfaces des pièces", "Écrit la surface de chaque pièce sur le plan"),
     REPERES("Repères des ouvertures", "P1, P2… et F1, F2… à côté de chaque porte et fenêtre"),
     FONDATIONS("Fondations", "Semelles, radier et soubassements (sous le niveau du sol)"),
@@ -561,7 +564,7 @@ val OUTILS_AU_GLISSE = setOf(Tool.WALL, Tool.SLAB, Tool.SURFACE, Tool.BEAM, Tool
 /** Zone centrale d'un nœud où se rejoignent plusieurs murs (3 ou plus) : à remplir pour que la jonction soit pleine. */
 class NodeCap(val lv: Int, val pts: List<Pair<Float, Float>>, val top: Float, val wall: Wall)
 
-private class Snap(val walls: List<Wall>, val openings: List<Opening>, val columns: List<Poteau>, val slabs: List<Slab>, val decos: List<Deco>, val stairs: List<Stair>, val texts: List<Texte> = emptyList(), val pegs: List<Piquet> = emptyList(), val axes: List<Axe> = emptyList(), val drawings: List<Dessin> = emptyList(), val barres: List<Barre> = emptyList(), val regles: List<Regle> = emptyList(), val terrain: Terrain = Terrain())
+private class Snap(val walls: List<Wall>, val openings: List<Opening>, val columns: List<Poteau>, val slabs: List<Slab>, val decos: List<Deco>, val stairs: List<Stair>, val texts: List<Texte> = emptyList(), val pegs: List<Piquet> = emptyList(), val axes: List<Axe> = emptyList(), val drawings: List<Dessin> = emptyList(), val barres: List<Barre> = emptyList(), val regles: List<Regle> = emptyList(), val terrain: Terrain = Terrain(), val coupes: List<Coupe> = emptyList())
 
 class Project {
     val walls = mutableStateListOf<Wall>()
@@ -628,6 +631,14 @@ class Project {
     /** En modifiant un intervalle : tout ce qui est au-delà de l'axe suit (le bâtiment s'étire). Sinon seuls les murs posés sur l'axe bougent. */
     var axeFollow by mutableStateOf(true)
     var axeDialog by mutableStateOf<AxeDlg?>(null)
+    /** Traits de coupe (coupe A–A, B–B…) tracés sur le plan ; la coupe elle-même se calcule à la demande. */
+    val coupes = mutableStateListOf<Coupe>()
+    /** Premier point d'un trait de coupe, en attente du point d'arrivée. */
+    var coupePending by mutableStateOf<Pair<Float, Float>?>(null)
+    /** Fenêtre « Nom de la coupe » ouverte (null = fermée). */
+    var coupeDialog by mutableStateOf<CoupeDlg?>(null)
+    /** Coupe à montrer dans l'onglet Façades : l'écran passe sur cette coupe puis remet cette valeur à 0 (non enregistré). */
+    var coupeVoir by mutableStateOf(0L)
     var gapDialog by mutableStateOf<GapDlg?>(null)
     /** Outil Piquet : 0 = piquets, 1 = axes. */
     var pegMode by mutableStateOf(0)
@@ -745,6 +756,7 @@ class Project {
             Tool.BEAM -> barres.filter { it.lv == lv && it.kind == BarKind.POUTRE }.map { Sel.B(it.id) }
             Tool.RAIL -> barres.filter { it.lv == lv && it.kind == BarKind.GARDE_CORPS }.map { Sel.B(it.id) }
             Tool.PEG -> if (pegMode == 1) axes.map { Sel.X(it.id) } else pegs.filter { it.lv == lv }.map { Sel.P(it.id) }
+            Tool.SECTION -> coupes.map { Sel.K(it.id) }
             else -> emptyList()
         }
     }
@@ -769,7 +781,7 @@ class Project {
     private val future = ArrayDeque<Snap>()
     val canRedo: Boolean get() = future.isNotEmpty()
 
-    private fun current() = Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList(), decos.toList(), stairs.toList(), texts.toList(), pegs.toList(), axes.toList(), drawings.toList(), barres.toList(), regles.toList(), terrain)
+    private fun current() = Snap(walls.toList(), openings.toList(), columns.toList(), slabs.toList(), decos.toList(), stairs.toList(), texts.toList(), pegs.toList(), axes.toList(), drawings.toList(), barres.toList(), regles.toList(), terrain, coupes.toList())
 
     private var noSnap = false      // vrai pendant une opération qui doit ne laisser qu'un seul « Retour »
 
@@ -794,6 +806,7 @@ class Project {
         barres.clear(); barres.addAll(s.barres)
         regles.clear(); regles.addAll(s.regles)
         terrain = s.terrain
+        coupes.clear(); coupes.addAll(s.coupes)
         sel = null
     }
 
@@ -1607,6 +1620,136 @@ class Project {
         axes[i] = a.copy(name = clean)
     }
 
+    // ---- traits de coupe (coupe A–A) : deux points sur le plan ; le regard se porte sur un côté du trait, une flèche l'indique
+    /** Prochain nom libre pour une coupe : A, B, C… */
+    fun coupeNextName(): String {
+        val used = coupes.map { it.nom.uppercase() }.toSet()
+        var i = 0; while (pegLetter(i).uppercase() in used) i++
+        return pegLetter(i)
+    }
+
+    /**
+     * Où se dessinent, à l'écran, les bulles et les flèches d'un trait de coupe (su = échelle de l'écran).
+     * Renvoie : bulle du départ (x, y), bulle de l'arrivée (x, y), pointe de la flèche au départ (x, y), pointe de la flèche à l'arrivée (x, y), direction du regard (x, y).
+     */
+    fun coupeGeo(k: Coupe, su: Float): FloatArray {
+        val l = k.len.coerceAtLeast(1e-4f)
+        val dx = (k.x2 - k.x1) / l; val dy = (k.y2 - k.y1) / l
+        val sg = if (k.sens >= 0) 1f else -1f
+        val vx = -dy * sg; val vy = dx * sg
+        val ext = 20f / su; val fl = 34f / su
+        return floatArrayOf(
+            k.x1 - dx * ext, k.y1 - dy * ext, k.x2 + dx * ext, k.y2 + dy * ext,
+            k.x1 + vx * fl, k.y1 + vy * fl, k.x2 + vx * fl, k.y2 + vy * fl, vx, vy
+        )
+    }
+
+    private fun coupeCreate(x1: Float, y1: Float, x2: Float, y2: Float): Coupe {
+        val k = Coupe(nextId++, coupeNextName(), x1, y1, x2, y2, -1)
+        coupes.add(k)
+        montrerCalque(Calque.COUPES, true)
+        return k
+    }
+
+    /** Trait de coupe touché en (x, y) : sa bulle, sa flèche ou sa ligne. */
+    fun coupeSelAt(x: Float, y: Float, su: Float): Sel? {
+        if (!calqueTouchable(Calque.COUPES)) return null
+        val r = 20f / su
+        for (k in coupes.reversed()) {
+            val g = coupeGeo(k, su)
+            if (hypot(x - g[0], y - g[1]) <= r || hypot(x - g[2], y - g[3]) <= r || hypot(x - g[4], y - g[5]) <= r * 0.7f || hypot(x - g[6], y - g[7]) <= r * 0.7f) return Sel.K(k.id)
+        }
+        val rl = max(0.12f, 12f / su)
+        var best: Coupe? = null; var bd = rl
+        for (k in coupes) {
+            val d = axeSegDist(x, y, k.x1, k.y1, k.x2, k.y2)
+            if (d < bd) { bd = d; best = k }
+        }
+        return best?.let { Sel.K(it.id) }
+    }
+
+    /**
+     * Appui avec l'outil Coupe : deux points posent un trait de coupe ; toucher un trait existant le choisit (un second appui le renomme).
+     * Renvoie un message à afficher, ou null.
+     */
+    fun coupeTap(x: Float, y: Float, su: Float): String? {
+        val pend = coupePending
+        if (pend != null) {
+            coupePending = null
+            val e = snap(x, y)
+            var ex = e.first; var ey = e.second
+            if (abs(ex - pend.first) < 0.15f) ex = pend.first
+            if (abs(ey - pend.second) < 0.15f) ey = pend.second
+            if (hypot(ex - pend.first, ey - pend.second) < 0.5f) return "Coupe annulée : le point d'arrivée est trop près du départ"
+            snapshot()
+            sel = Sel.K(coupeCreate(pend.first, pend.second, ex, ey).id)
+            return null
+        }
+        val hit = coupeSelAt(x, y, su)
+        if (hit is Sel.K) {
+            if (sel == hit) coupes.firstOrNull { it.id == hit.id }?.let { coupeDialog = CoupeDlg(it.id, it.nom) } else sel = hit
+            return null
+        }
+        coupePending = snap(x, y)
+        return "Touchez le point d'arrivée du trait de coupe"
+    }
+
+    fun renameCoupe(id: Long, nom: String) {
+        val k = coupes.firstOrNull { it.id == id } ?: return
+        val clean = nom.trim().take(3)
+        if (clean.isEmpty() || clean == k.nom) return
+        snapshot()
+        coupes[coupes.indexOfFirst { it.id == id }] = k.copy(nom = clean)
+    }
+
+    /** Change le côté regardé : la flèche passe de l'autre côté du trait. */
+    fun coupeFlip(id: Long) {
+        val i = coupes.indexOfFirst { it.id == id }
+        if (i < 0) return
+        snapshot()
+        coupes[i] = coupes[i].copy(sens = -coupes[i].sens)
+    }
+
+    /** Allonge (ou raccourcit, si d est négatif) le trait de d mètres à chaque bout, sans descendre sous 1 m. */
+    fun coupeAllonger(id: Long, d: Float) {
+        val i = coupes.indexOfFirst { it.id == id }
+        if (i < 0) return
+        val k = coupes[i]
+        val l = k.len
+        if (l + 2 * d < 1f) return
+        val ux = (k.x2 - k.x1) / l; val uy = (k.y2 - k.y1) / l
+        snapshot()
+        coupes[i] = k.copy(x1 = rm(k.x1 - ux * d), y1 = rm(k.y1 - uy * d), x2 = rm(k.x2 + ux * d), y2 = rm(k.y2 + uy * d))
+    }
+
+    private fun nudgeCoupe(dx: Float, dy: Float) {
+        val sk = multi.firstOrNull { it is Sel.K } as? Sel.K ?: return
+        val i = coupes.indexOfFirst { it.id == sk.id }
+        if (i < 0) return
+        snapshot()
+        val k = coupes[i]
+        coupes[i] = k.copy(x1 = rm(k.x1 + dx), y1 = rm(k.y1 + dy), x2 = rm(k.x2 + dx), y2 = rm(k.y2 + dy))
+    }
+
+    /** Propose deux coupes (dans la longueur et dans la largeur) quand le bâtiment n'en a pas encore. Renvoie le nombre de coupes ajoutées. */
+    fun coupesAuto(): Int {
+        val props = Coupes.propositions(this)
+        if (props.isEmpty()) return 0
+        snapshot()
+        var n = 0
+        for (k in props) { coupeCreate(k.x1, k.y1, k.x2, k.y2); n++ }
+        multi = emptyList()
+        return n
+    }
+
+    /** Retire tous les traits de coupe. Renvoie leur nombre. */
+    fun clearCoupes(): Int {
+        val n = coupes.size
+        if (n == 0) return 0
+        snapshot(); coupes.clear(); multi = emptyList(); coupePending = null
+        return n
+    }
+
     /** Choisit le mode de l'outil Piquet : 0 = piquets, 1 = axes. */
     fun choosePegMode(m: Int) {
         if (pegMode == m) return
@@ -1794,6 +1937,7 @@ class Project {
                 is Sel.X -> { axes.removeAll { it.id == s.id } }
                 is Sel.G -> { drawings.removeAll { it.id == s.id } }
                 is Sel.B -> { barres.removeAll { it.id == s.id } }
+                is Sel.K -> { coupes.removeAll { it.id == s.id } }
             }
         }
         multi = emptyList()
@@ -2680,6 +2824,14 @@ class Project {
             xa2.put(o)
         }
         root.put("axes", xa2)
+        val cpa = JSONArray()
+        for (k in coupes) {
+            val o = JSONObject()
+            o.put("id", k.id); o.put("nom", k.nom)
+            o.put("x1", k.x1.toDouble()); o.put("y1", k.y1.toDouble()); o.put("x2", k.x2.toDouble()); o.put("y2", k.y2.toDouble()); o.put("sens", k.sens)
+            cpa.put(o)
+        }
+        root.put("coupes", cpa)
         val rga = JSONArray()
         for (r in regles) {
             val o = JSONObject()
@@ -2714,7 +2866,7 @@ class Project {
 
     fun fromJson(txt: String) {
         val root = JSONObject(txt)
-        walls.clear(); openings.clear(); columns.clear(); slabs.clear(); decos.clear(); stairs.clear(); texts.clear(); pegs.clear(); axes.clear(); regles.clear(); drawings.clear(); barres.clear(); drawPts = emptyList(); drawTip = null; trimFirst = null; axePending = null; pegMode = 0; history.clear(); future.clear(); multi = emptyList()
+        walls.clear(); openings.clear(); columns.clear(); slabs.clear(); decos.clear(); stairs.clear(); texts.clear(); pegs.clear(); axes.clear(); coupes.clear(); regles.clear(); drawings.clear(); barres.clear(); drawPts = emptyList(); drawTip = null; trimFirst = null; axePending = null; coupePending = null; coupeVoir = 0L; pegMode = 0; history.clear(); future.clear(); multi = emptyList()
         var maxId = 0L
         root.optJSONArray("walls")?.let { a ->
             for (i in 0 until a.length()) {
@@ -2846,6 +2998,13 @@ class Project {
             for (i in 0 until a.length()) {
                 val o = a.getJSONObject(i)
                 axes.add(Axe(o.getLong("id"), o.optString("name", "?"), o.fl("x1", 0f), o.fl("y1", 0f), o.fl("x2", 0f), o.fl("y2", 0f)))
+                maxId = max(maxId, o.getLong("id"))
+            }
+        }
+        root.optJSONArray("coupes")?.let { a ->
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                coupes.add(Coupe(o.getLong("id"), o.optString("nom", "?"), o.fl("x1", 0f), o.fl("y1", 0f), o.fl("x2", 0f), o.fl("y2", 0f), if (o.optInt("sens", -1) >= 0) 1 else -1))
                 maxId = max(maxId, o.getLong("id"))
             }
         }
@@ -3107,6 +3266,7 @@ class Project {
     fun nudge(dx: Float, dy: Float) {
         if (multi.isEmpty()) return
         if (multi.any { it is Sel.X }) { nudgeAxe(dx, dy); return }
+        if (multi.any { it is Sel.K }) { nudgeCoupe(dx, dy); return }
         beginGroup(0f, 0f)
         applyGroup(dx, dy)
         moveFinish()
@@ -3178,6 +3338,7 @@ class Project {
                 mvMode = when { da < grab && da <= db -> 1; db < grab -> 2; else -> 0 }
             }
             is Sel.X -> {}
+            is Sel.K -> {}
         }
         return true
     }
@@ -3575,6 +3736,7 @@ class Project {
                     }
                     is Sel.P -> {}
                     is Sel.X -> {}
+                    is Sel.K -> {}
                     is Sel.O -> {}
                 }
             }
@@ -3593,7 +3755,7 @@ class Project {
     private fun normDeg(a: Float): Float { var r = a % 360f; if (r < 0f) r += 360f; if (r >= 359.995f) r = 0f; return r }
 
     /** Éléments que l'on peut tourner ou retourner (les portes et fenêtres suivent leur mur ; les axes ne se transforment pas). */
-    private fun transformable(): List<Sel> = multi.filter { it !is Sel.O && it !is Sel.X }
+    private fun transformable(): List<Sel> = multi.filter { it !is Sel.O && it !is Sel.X && it !is Sel.K }
 
     /** Rectangle (xmin, ymin, xmax, ymax) qui contient les points de la sélection, ou null si rien n'est choisi. */
     fun selBounds(): FloatArray? {
@@ -3666,7 +3828,7 @@ class Project {
 
     /** Tourne la sélection autour de son centre. deg > 0 : dans le sens des aiguilles d'une montre (comme à l'écran). */
     fun rotateSel(deg: Float): String {
-        val b = selBounds() ?: return if (multi.any { it is Sel.X }) "Les axes ne se tournent pas" else "Touchez d'abord ce qu'il faut tourner"
+        val b = selBounds() ?: return if (multi.any { it is Sel.X || it is Sel.K }) "Les axes et les traits de coupe ne se tournent pas" else "Touchez d'abord ce qu'il faut tourner"
         val d = deg % 360f
         if (abs(d) < 0.01f) return "Entrez un angle (par exemple 90)"
         val cx = (b[0] + b[2]) / 2; val cy = (b[1] + b[3]) / 2
@@ -3684,7 +3846,7 @@ class Project {
 
     /** Retourne la sélection comme dans un miroir. leftRight = vrai : le gauche passe à droite ; faux : le haut passe en bas. */
     fun mirrorSel(leftRight: Boolean): String {
-        val b = selBounds() ?: return if (multi.any { it is Sel.X }) "Les axes ne se retournent pas" else "Touchez d'abord ce qu'il faut retourner"
+        val b = selBounds() ?: return if (multi.any { it is Sel.X || it is Sel.K }) "Les axes et les traits de coupe ne se retournent pas" else "Touchez d'abord ce qu'il faut retourner"
         val cx = (b[0] + b[2]) / 2; val cy = (b[1] + b[3]) / 2
         snapshot()
         if (leftRight) mapSelection({ x, y -> (2 * cx - x) to y }, { -it }, { -it }, true, false)
@@ -4145,6 +4307,7 @@ class Project {
         is Sel.L -> Tool.TEXT
         is Sel.P -> Tool.PEG
         is Sel.X -> Tool.PEG
+        is Sel.K -> Tool.SECTION
         is Sel.G -> Tool.DRAW
         is Sel.B -> if (barres.firstOrNull { it.id == s.id }?.kind == BarKind.GARDE_CORPS) Tool.RAIL else Tool.BEAM
     }
@@ -4178,10 +4341,16 @@ class Project {
             val g = regleGeo(r.x1, r.y1, r.x2, r.y2, r.off)
             xs.add(r.x1); xs.add(r.x2); ys.add(r.y1); ys.add(r.y2); xs.add(g[0]); xs.add(g[2]); ys.add(g[1]); ys.add(g[3])
         }
-        if (xs.isEmpty() && axes.isEmpty()) return floatArrayOf(0f, 0f, 10f, 8f)
+        if (xs.isEmpty() && axes.isEmpty() && coupes.isEmpty()) return floatArrayOf(0f, 0f, 10f, 8f)
+        if (axes.isEmpty() && coupes.isNotEmpty()) {
+            // les traits de coupe dépassent le bâtiment et portent leurs bulles : on leur garde de la place
+            for (k in coupes) { xs.add(k.x1); xs.add(k.x2); ys.add(k.y1); ys.add(k.y2) }
+            return floatArrayOf(xs.min() - 0.9f, ys.min() - 0.9f, xs.max() + 0.9f, ys.max() + 0.9f)
+        }
         if (axes.isNotEmpty()) {
             // les bulles et les cotes des axes se posent autour du bâtiment : on leur garde de la place
             for (a in axes) { xs.add(a.x1); xs.add(a.x2); ys.add(a.y1); ys.add(a.y2) }
+            for (k in coupes) { xs.add(k.x1); xs.add(k.x2); ys.add(k.y1); ys.add(k.y2) }
             return floatArrayOf(xs.min() - 1.5f, ys.min() - 1.5f, xs.max() + 1.2f, ys.max() + 1.2f)
         }
         return floatArrayOf(xs.min(), ys.min(), xs.max(), ys.max())

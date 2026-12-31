@@ -101,7 +101,7 @@ val TOOL_CATS: List<ToolCat> = listOf(
     ToolCat("Circulation", Ico.STAIR, listOf(ToolDef(Tool.STAIR, Ico.STAIR, "Escalier"), ToolDef(Tool.ENTRY, Ico.ENTRY, "Marches"))),
     ToolCat("Aménager", Ico.DECO, listOf(ToolDef(Tool.SURFACE, Ico.SURFACE, "Gazon"), ToolDef(Tool.DECO, Ico.DECO, "Objets"), ToolDef(Tool.TERRAIN, Ico.TERRAIN, "Terrain"))),
     ToolCat("Annoter", Ico.DRAW, listOf(
-        ToolDef(Tool.DRAW, Ico.DRAW, "Dessin"), ToolDef(Tool.TEXT, Ico.TEXT, "Texte"), ToolDef(Tool.PEG, Ico.PEG, "Piquet"), ToolDef(Tool.MEASURE, Ico.RULER, "Règle")
+        ToolDef(Tool.DRAW, Ico.DRAW, "Dessin"), ToolDef(Tool.TEXT, Ico.TEXT, "Texte"), ToolDef(Tool.PEG, Ico.PEG, "Piquet"), ToolDef(Tool.SECTION, Ico.SECTION, "Coupe"), ToolDef(Tool.MEASURE, Ico.RULER, "Règle")
     )),
     ToolCat("Modifier", Ico.TRANSFORM, listOf(
         ToolDef(Tool.DUPLICATE, Ico.COPY, "Dupliquer"), ToolDef(Tool.TRANSFORM, Ico.TRANSFORM, "Transformer"), ToolDef(Tool.TRIM, Ico.TRIM, "Ajuster")

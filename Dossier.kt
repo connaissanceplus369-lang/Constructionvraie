@@ -39,7 +39,11 @@ class Feuille(val titre: String, val trace: (Canvas, Int, Int) -> Unit)
 /** Réglages de l'export du dossier. */
 class DossierOpt(
     val papier: Int = 0, val echelle: Int = 0, val cotes: Boolean = false, val surfaces: Boolean = true, val reperes: Boolean = true,
-    val tableaux: Boolean = true, val facades: Boolean = false, val date: String = ""
+    val tableaux: Boolean = true, val facades: Boolean = false, val date: String = "",
+    /** Une feuille par trait de coupe tracé sur le plan. */
+    val coupes: Boolean = true,
+    /** Une feuille d'élévation (dessin technique) pour chacun des quatre côtés. */
+    val elevations: Boolean = false
 )
 
 /** Une ligne d'un tableau imprimé. st : 0 ligne, 1 en-tête, 2 total, 3 titre de section, 4 espace. */
@@ -629,7 +633,21 @@ object Dossier {
                 })
             }
         }
+        // coupes et élévations : dessin technique (hachures, niveaux, cotes), à l'échelle du plan quand il y tient
+        if (o.elevations && p.walls.isNotEmpty()) for (i in 0..3) liste.add(feuilleTechnique(p, nom, o, pw, ph, z, Coupes.docElevation(p, i)))
+        if (o.coupes) for (k in p.coupes.toList()) liste.add(feuilleTechnique(p, nom, o, pw, ph, z, Coupes.doc(p, k)))
         return liste
+    }
+
+    /** Une feuille de coupe ou d'élévation : à l'échelle demandée si le dessin y tient, sinon à la plus grande échelle qui convient. */
+    private fun feuilleTechnique(p: Project, nom: String, o: DossierOpt, pw: Int, ph: Int, z: RectF, d: Doc): Feuille {
+        val (ech, ppm) = CoupesDessin.ajuste(d, z.width(), z.height(), 1f, if (o.echelle in ECHELLES) o.echelle else 0)
+        return Feuille(d.titre) { c, n, total ->
+            cartoucheEtCadre(c, p, nom, o, pw, ph, d.titre, n, total, "1:$ech")
+            c.save(); c.clipRect(z.left, z.top, z.right, z.bottom); c.translate(z.left, z.top)
+            CoupesDessin.tracer(c, d, z.width(), z.height(), ppm, "1:$ech", Opt(true, true, o.reperes, false), null, 1f)
+            c.restore()
+        }
     }
 
     /** Échelle réellement utilisée pour ces réglages (pour l'afficher avant l'export). */
