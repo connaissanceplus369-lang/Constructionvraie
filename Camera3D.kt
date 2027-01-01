@@ -192,7 +192,7 @@ object Camera3D {
     /** Le visiteur de rayon RAYON en (x, y) toucherait-il un mur du niveau (hors passage d'une porte) ? */
     private fun bloque(p: Project, lv: Int, x: Float, y: Float): Boolean {
         for (w in p.walls) {
-            if (w.lv != lv || w.h < 0.9f) continue
+            if (w.lv != lv || w.h - w.zb < 0.9f || w.zb >= 0.5f) continue   // un mur posé sur une dalle surélevée laisse passer dessous
             val ex = w.bx - w.ax; val ey = w.by - w.ay
             val l2 = ex * ex + ey * ey
             if (l2 < 1e-6f) continue

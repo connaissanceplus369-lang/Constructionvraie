@@ -236,7 +236,7 @@ fun Project.metres(lv: Int): List<Metre> {
         for (w in ws) {
             val ouv = openings.filter { it.wallId == w.id }.sumOf { surfOuv(it).toDouble() }.toFloat()
             longueur += w.len
-            val s = max(w.len * w.h - ouv, 0f)
+            val s = max(w.len * (w.h - w.zb) - ouv, 0f)
             surface += s; volume += s * w.t
         }
         out.add(Metre("Longueur des murs (à l'axe)", "%.2f m".format(longueur)))

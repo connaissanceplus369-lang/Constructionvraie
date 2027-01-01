@@ -11,7 +11,7 @@ enum class Ico {
     SELECT, MOVE, PAN, ERASE, WALL, COLUMN, SLAB, DOOR, WINDOW, STAIR, ENTRY, SURFACE, DECO, TEXT, PEG,
     IMAGE, UNDO, TRASH, SAVE, EXPORT, FOLDER, PLAN2D, CUBE, FACADE, ROOF,
     ZOOM_IN, ZOOM_OUT, FIT, PLUS, MINUS, CHECK, SCAN, FLIP, COPY, CLOSE, LEVELS, RULER, REDO, MORE, FULL, ARROW, CHEV,
-    EDIT, TRANSFORM, DRAW, TRIM, GRID, BEAM, RAIL, BALCONY, TERRACE, CEILING, SHAPES, DOC, CALQUES, LOCK, SUN, FOUND, TERRAIN, SECTION
+    EDIT, TRANSFORM, DRAW, TRIM, GRID, BEAM, RAIL, BALCONY, TERRACE, CEILING, SHAPES, DOC, CALQUES, LOCK, SUN, FOUND, TERRAIN, SECTION, CORDEAU, UNLOCK, ZONE
 }
 
 object Icons {
@@ -299,6 +299,27 @@ object Icons {
             Ico.GRID -> {
                 rect(4f, 4f, 20f, 20f)
                 line(4f, 9.3f, 20f, 9.3f); line(4f, 14.7f, 20f, 14.7f); line(9.3f, 4f, 9.3f, 20f); line(14.7f, 4f, 14.7f, 20f)
+            }
+            Ico.CORDEAU -> {
+                // le cordeau : un repère ancien (en haut à gauche), le nouvel élément (en bas à droite) et le trait tendu qui les aligne
+                rect(2.5f, 3.5f, 9f, 9.5f)
+                rect(14.5f, 15f, 21f, 21f, true)
+                line(11.2f, 6.5f, 12.8f, 6.5f); line(14.5f, 6.5f, 16f, 6.5f); dot(17.8f, 6.5f, 1.1f)
+                line(17.8f, 8.8f, 17.8f, 10.2f); line(17.8f, 12.2f, 17.8f, 13.4f)
+            }
+            Ico.UNLOCK -> {
+                // un cadenas ouvert
+                rect(5.5f, 11f, 18.5f, 21f, true, 1.5f)
+                poly(false, false, 8.5f, 11f, 8.5f, 7.5f, 10f, 4.8f, 12f, 3.8f, 14f, 4.8f, 15f, 6.2f)
+                dot(12f, 16f, 1.6f)
+            }
+            Ico.ZONE -> {
+                // un rectangle en pointillés avec un curseur : sélection par zone
+                line(3f, 4f, 6.5f, 4f); line(9.5f, 4f, 13f, 4f); line(16f, 4f, 20f, 4f)
+                line(3f, 4f, 3f, 7.5f); line(3f, 10.5f, 3f, 14f); line(3f, 17f, 3f, 20f)
+                line(20f, 4f, 20f, 7.5f); line(20f, 10.5f, 20f, 12f)
+                line(3f, 20f, 8f, 20f); line(11f, 20f, 13f, 20f)
+                poly(true, true, 12f, 11f, 12f, 21f, 14.6f, 18.4f, 17f, 22f, 18.8f, 21f, 16.4f, 17.6f, 20f, 17.2f)
             }
             Ico.RULER -> {
                 poly(true, true, 3f, 15f, 15f, 3f, 21f, 9f, 9f, 21f)

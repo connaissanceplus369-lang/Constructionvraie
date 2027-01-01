@@ -420,10 +420,18 @@ object Render {
             }
         }
         val topLv = p.walls.maxOfOrNull { it.lv } ?: 0
-        if (p.roof.enabled && p.walls.isNotEmpty() && lvl == topLv) {
-            val b = p.bounds(); val o = p.roof.overhang
+        // contour du toit (en pointillés) : un par toit, sur l'étage qui le porte
+        val nRoofs = p.allRoofs.count { it.enabled }
+        for ((ri, rf) in p.allRoofs.withIndex()) {
+            if (!rf.enabled || p.walls.isEmpty()) continue
+            val b: FloatArray; val onLv: Int
+            if (rf.zone == null) { b = p.bounds(); onLv = topLv }
+            else { val g = p.roofGeom(rf, true) ?: continue; b = g.b; onLv = g.lv }
+            if (lvl != onLv) continue
+            val o = rf.overhang
             val dp = paint(0xFF78909C.toInt(), Paint.Style.STROKE, 2f * u).apply { pathEffect = DashPathEffect(floatArrayOf(14f * u, 9f * u), 0f) }
             c.drawRect(sx(b[0] - o), sy(b[1] - o), sx(b[2] + o), sy(b[3] + o), dp)
+            if (nRoofs > 1) c.drawText("Toit " + (ri + 1), sx(b[0] - o) + 8f * u, sy(b[1] - o) + 22f * u, paint(0xFF607D8B.toInt()).apply { textSize = 19f * u; isFakeBoldText = true })
         }
         val lt = max(24f * u, 20f)
         val tp = paint(0xFF455A64.toInt()).apply { textSize = lt; textAlign = Paint.Align.CENTER }
@@ -573,6 +581,7 @@ object Render {
             }
         }
         drawDraft2d(c, p, u, { v -> sx(v) }, { v -> sy(v) })
+        if (showHidden) drawAides(c, p, u, s, { v -> sx(v) }, { v -> sy(v) })
     }
 
     // ------------------------------------------------------------------ DESSINS 2D : polyligne, arc, hachure, étiquette
@@ -748,6 +757,57 @@ object Render {
     }
 
     /** Ce que l'on est en train de dessiner : points posés, trait provisoire, pointe d'étiquette. */
+    /** Aides à l'écran seulement (jamais sur les exports) : traits du cordeau, aperçu de pose, rectangle de sélection. */
+    private fun drawAides(c: Canvas, p: Project, u: Float, s: Float, sx: (Float) -> Float, sy: (Float) -> Float) {
+        val rose = 0xFFE91E63.toInt()
+        // aperçu de la porte, de la fenêtre ou du poteau qu'on va poser
+        p.ghost?.let { g ->
+            if (g.kind == 0) {
+                val pg = paint(0x88E91E63.toInt(), Paint.Style.STROKE, max(g.th * s, 6f * u)).apply { strokeCap = Paint.Cap.BUTT }
+                c.drawLine(sx(g.x1), sy(g.y1), sx(g.x2), sy(g.y2), pg)
+            } else {
+                val r = RectF(sx(g.x1 - g.x2 / 2), sy(g.y1 - g.y2 / 2), sx(g.x1 + g.x2 / 2), sy(g.y1 + g.y2 / 2))
+                c.drawRect(r, paint(0x66E91E63.toInt())); c.drawRect(r, paint(rose, Paint.Style.STROKE, max(2.5f * u, 2f)))
+            }
+        }
+        // traits du cordeau : pointillés du repère ancien jusqu'à ce qu'on pose, avec un petit rond sur le repère
+        if (p.guides.isNotEmpty()) {
+            val gl = paint(rose, Paint.Style.STROKE, max(2.2f * u, 1.8f)).apply { pathEffect = DashPathEffect(floatArrayOf(11f * u, 7f * u), 0f) }
+            val gd = paint(rose)
+            for (g in p.guides) {
+                val x1 = sx(g.x1); val y1 = sy(g.y1); val x2 = sx(g.x2); val y2 = sy(g.y2)
+                val dx = x2 - x1; val dy = y2 - y1; val l = hypot(dx, dy)
+                if (l < 2f) continue
+                // le trait dépasse un peu au-delà du nouvel élément, comme un cordeau tendu
+                val ex = dx / l * 14f * u; val ey = dy / l * 14f * u
+                c.drawLine(x1, y1, x2 + ex, y2 + ey, gl)
+                c.drawCircle(x1, y1, max(5f * u, 4f), gd)
+            }
+        }
+        // cadenas sur chaque élément verrouillé du niveau
+        if (p.locks.isNotEmpty()) {
+            val orange = 0xFFEF6C00.toInt()
+            val fond = paint(0xF2FFFFFF.toInt()); val bord = paint(orange, Paint.Style.STROKE, max(2f * u, 1.6f))
+            val rr = max(11f * u, 9f)
+            for (sl in p.lockedList()) {
+                val q = p.lockAnchor(sl) ?: continue
+                val cx = sx(q.first); val cy = sy(q.second)
+                c.drawCircle(cx, cy, rr, fond); c.drawCircle(cx, cy, rr, bord)
+                Icons.draw(c, Ico.LOCK, cx - rr * 0.62f, cy - rr * 0.62f, rr * 1.24f, orange)
+            }
+        }
+        // rectangle de sélection : de gauche à droite = tout ce qui est entièrement dedans (bleu) ; de droite à gauche = tout ce qu'il touche (vert)
+        p.marquee?.let { m ->
+            val crossing = m[2] < m[0]
+            val col = if (crossing) 0xFF2E7D32.toInt() else 0xFF1E88E5.toInt()
+            val r = RectF(sx(min(m[0], m[2])), sy(min(m[1], m[3])), sx(max(m[0], m[2])), sy(max(m[1], m[3])))
+            c.drawRect(r, paint((col and 0x00FFFFFF) or 0x26000000))
+            val bp = paint(col, Paint.Style.STROKE, max(2.5f * u, 2f))
+            if (crossing) bp.pathEffect = DashPathEffect(floatArrayOf(12f * u, 8f * u), 0f)
+            c.drawRect(r, bp)
+        }
+    }
+
     private fun drawDraft2d(c: Canvas, p: Project, u: Float, sx: (Float) -> Float, sy: (Float) -> Float) {
         val tip = p.drawTip
         val pts = p.drawPts
@@ -1364,10 +1424,10 @@ object Render {
         fun above(k: Int) = p.walls.any { it.lv > k && it.lv <= show }
         for (wl in p.walls) {
             if (wl.lv > show || wl.lv < 0) continue
-            val z0 = wl.lv * fh
+            val z0 = wl.lv * fh + wl.zb
             val cn = corners(p, wl)
-            prismShadow(cn, z0, z0 + (if (above(wl.lv)) max(wl.h, fh) else wl.h))
-            if (wl.lv == 0) {
+            prismShadow(cn, z0, wl.lv * fh + (if (above(wl.lv)) max(wl.h, fh) else wl.h))
+            if (wl.lv == 0 && wl.zb <= 0f) {
                 // le pied du mur est un peu plus sombre : la maison « repose » sur le sol
                 val mx = (cn[0] + cn[2] + cn[4] + cn[6]) / 4; val my = (cn[1] + cn[3] + cn[5] + cn[7]) / 4
                 val q = (0 until 4).map { k ->
@@ -1386,12 +1446,11 @@ object Render {
             val hx = col.size / 2; val hy = col.depth / 2
             prismShadow(floatArrayOf(col.x - hx, col.y - hy, col.x + hx, col.y - hy, col.x + hx, col.y + hy, col.x - hx, col.y + hy), col.lv * fh, col.lv * fh + col.h)
         }
-        val tl = topLevel(p)
-        val top = p.walls.filter { it.lv == tl }
-        if (p.roof.enabled && top.isNotEmpty()) {
-            val bb = levelBounds(p, tl); val o = p.roof.overhang
-            val zt = tl * fh + top.maxOf { it.h }
-            prismShadow(floatArrayOf(bb[0] - o, bb[1] - o, bb[2] + o, bb[1] - o, bb[2] + o, bb[3] + o, bb[0] - o, bb[3] + o), zt, zt + roofRise(p, bb) * 0.5f)
+        for (rf in p.allRoofs) {
+            if (!rf.enabled) continue
+            val g = p.roofGeom(rf) ?: continue
+            val bb = g.b; val o = rf.overhang
+            prismShadow(floatArrayOf(bb[0] - o, bb[1] - o, bb[2] + o, bb[1] - o, bb[2] + o, bb[3] + o, bb[0] - o, bb[3] + o), g.zt, g.zt + roofRise(p, rf, bb) * 0.5f)
         }
         return path
     }
@@ -1405,8 +1464,7 @@ object Render {
         f += Face((0 until 4).map { W(k[2 * it] + sx, k[2 * it + 1] + sy, 0f) }, col, 900f)
     }
 
-    private fun roofRise(p: Project, b: FloatArray): Float {
-        val r = p.roof
+    private fun roofRise(p: Project, r: Roof, b: FloatArray): Float {
         if (!r.enabled) return 0f
         if (r.type == RoofType.FLAT) return r.thick + (if (p.style == HouseStyle.MODERN) 0.6f else 0f)
         val bw = b[2] - b[0] + 2 * r.overhang; val bd = b[3] - b[1] + 2 * r.overhang
@@ -1416,8 +1474,7 @@ object Render {
         return d * tan(Math.toRadians(r.pitch.toDouble())).toFloat()
     }
 
-    private fun roofFaces(f: MutableList<Face>, p: Project, b: FloatArray, zt: Float, wm: Wall?) {
-        val r = p.roof
+    private fun roofFaces(f: MutableList<Face>, p: Project, r: Roof, b: FloatArray, zt: Float, wm: Wall?) {
         if (!r.enabled || wm == null) return
         val o = r.overhang
         val x0 = b[0] - o; val x1 = b[2] + o; val y0 = b[1] - o; val y1 = b[3] + o
@@ -1657,8 +1714,7 @@ object Render {
     }
 
     /** Plan du pan de toit au point (x, y) : hauteur au point et pente en x et en y ; null si le toit est plat, absent, ou si le point est hors du toit. */
-    private fun roofPlane(p: Project, b: FloatArray, zt: Float, x: Float, y: Float): FloatArray? {
-        val r = p.roof
+    private fun roofPlane(r: Roof, b: FloatArray, zt: Float, x: Float, y: Float): FloatArray? {
         if (!r.enabled || r.type == RoofType.FLAT) return null
         val o = r.overhang
         val x0 = b[0] - o; val x1 = b[2] + o; val y0 = b[1] - o; val y1 = b[3] + o
@@ -1685,8 +1741,8 @@ object Render {
     }
 
     /** Fenêtre de toit : tablier en zinc, cadre gris anthracite en saillie et vitrage, posés dans le plan du pan de toit. */
-    private fun roofWindow(f: MutableList<Face>, p: Project, dc: Deco, b: FloatArray, zt: Float, roofIdx: IntArray) {
-        val pl = roofPlane(p, b, zt, dc.x, dc.y) ?: return
+    private fun roofWindow(f: MutableList<Face>, p: Project, r: Roof, dc: Deco, b: FloatArray, zt: Float, roofIdx: IntArray) {
+        val pl = roofPlane(r, b, zt, dc.x, dc.y) ?: return
         val gx = pl[1]; val gy = pl[2]
         val rad = Math.toRadians(dc.rot.toDouble()); val cr = cos(rad).toFloat(); val sr = sin(rad).toFloat()
         fun pt(u: Float, v: Float, up: Float): FloatArray {
@@ -2087,7 +2143,7 @@ object Render {
         val chainTint = if (modern) 0xFFC4C8CC.toInt() else -1
         // style moderne : les murs en parpaing sont présentés enduits (peinture blanche), comme sur une maison finie
         val wMat = if (modern && wl.mat == Mat.PARPAING) Mat.ENDUIT else wl.mat
-        if (wl.lv == 0) shadow(f, corners(p, wl), hh)
+        if (wl.lv == 0 && wl.zb <= 0f) shadow(f, corners(p, wl), hh)
         val w0 = f.size
         val l = wl.len.coerceAtLeast(1e-4f)
         val dx = (wl.bx - wl.ax) / l; val dy = (wl.by - wl.ay) / l
@@ -2732,8 +2788,9 @@ object Render {
         for (wl in p.walls) {
             if (wl.lv > show) continue
             val i0 = f.size
-            addWall3d(f, p, wl, if (above(wl.lv)) max(wl.h, fh) else wl.h)
-            shiftZ(f, i0, wl.lv * fh)
+            // le mur est construit à partir de son pied (sol, ou dessus d'une dalle surélevée) jusqu'à son haut
+            addWall3d(f, p, wl, max((if (above(wl.lv)) max(wl.h, fh) else wl.h) - wl.zb, 0.1f))
+            shiftZ(f, i0, wl.lv * fh + wl.zb)
             if (wl.lv < 0) addBias(f, i0, 2000f)
         }
         // centre des nœuds à 3 murs ou plus : dessus plein
@@ -2756,6 +2813,8 @@ object Render {
             val gFloor = lv == 0 && !bsmt
             val floorRooms = if (gFloor) (if (groundFloors) Camera3D.pieces(p, 0) else emptyList()) else if (lv >= 1 || (lv == 0 && bsmt) || (indoor && lv < 0)) p.rooms(lv) else emptyList()
             for (room in floorRooms) {
+                // pièce portée par une dalle surélevée : c'est la dalle qui fait le plancher (le dessous reste libre, sur poteaux)
+                if (room.isNotEmpty() && p.slabTopAt(room.sumOf { it.first.toDouble() }.toFloat() / room.size, room.sumOf { it.second.toDouble() }.toFloat() / room.size, lv) > 0f) continue
                 val i0 = f.size
                 // vue intérieure : la tranche de la dalle est cachée dans l'épaisseur des murs, on ne la dessine pas (elle pendrait sous le plafond)
                 if (gFloor) extrude(f, room, -0.18f, 0f, Mat.CARRELAGE, -1, 800f, !indoor)
@@ -2798,17 +2857,24 @@ object Render {
             val i0 = f.size; addDeco(f, dc)
             shiftZ(f, i0, dc.lv * fh + (if (terr && dc.lv == 0) tt.hauteur(fin!!, dc.x, dc.y) else 0f))
         }
-        val tl = topLevel(p)
-        val topWalls = p.walls.filter { it.lv == tl }
-        if (topWalls.isNotEmpty()) {
-            val tb = levelBounds(p, tl); val ztRoof = tl * fh + topWalls.maxOf { it.h }
-            val r0 = f.size
-            roofFaces(f, p, tb, ztRoof, topWalls.first())
-            val r1 = f.size
-            // fenêtres de toit : posées sur le pan, dessinées après les faces du toit
-            if (r1 > r0) {
-                val roofIdx = IntArray(r1 - r0) { r0 + it }
-                for (dc in p.decos) if (dc.type == DecoType.ROOF_WIN && dc.lv == tl) roofWindow(f, p, dc, tb, ztRoof, roofIdx)
+        // les toits : chacun sur sa zone (le toit principal couvre tout le bâtiment tant qu'aucune zone n'est choisie)
+        val geoms = ArrayList<Pair<Roof, RoofGeom>>()
+        val r0 = f.size
+        for (rf in p.allRoofs) {
+            if (!rf.enabled) continue
+            val g = p.roofGeom(rf) ?: continue
+            roofFaces(f, p, rf, g.b, g.zt, g.wall)
+            geoms.add(rf to g)
+        }
+        val r1 = f.size
+        // fenêtres de toit : posées sur le pan, dessinées après les faces des toits
+        if (r1 > r0) {
+            val roofIdx = IntArray(r1 - r0) { r0 + it }
+            for (dc in p.decos) if (dc.type == DecoType.ROOF_WIN) {
+                val hit = geoms.firstOrNull { (rf, g) ->
+                    g.lv == dc.lv && dc.x >= g.b[0] - rf.overhang && dc.x <= g.b[2] + rf.overhang && dc.y >= g.b[1] - rf.overhang && dc.y <= g.b[3] + rf.overhang
+                } ?: continue
+                roofWindow(f, p, hit.first, dc, hit.second.b, hit.second.zt, roofIdx)
             }
         }
         return f
@@ -2875,14 +2941,14 @@ object Render {
         val b = p.bounds()
         val cx = (b[0] + b[2]) / 2; val cy = -(b[1] + b[3]) / 2
         val terrV = terrain3d && !inside && p.terrain.on        // le terrain en relief entre dans le cadrage
-        val ext0 = max(max(b[2] - b[0], b[3] - b[1]), 4f) + (if (p.roof.enabled) 2 * p.roof.overhang else 0f)
+        val ext0 = max(max(b[2] - b[0], b[3] - b[1]), 4f) + (p.allRoofs.filter { it.enabled }.maxOfOrNull { 2 * it.overhang } ?: 0f)
         val ext = if (terrV) max(ext0, max(p.terrain.x1 - p.terrain.x0, p.terrain.y1 - p.terrain.y0) * 0.8f) else ext0
         val tlv = topLevel(p)
         val vis = p.walls.filter { it.lv <= p.viewTo }
         val zTop = (vis.filter { it.lv == tlv }.maxOfOrNull { tlv * p.floorH + it.h } ?: 2.5f)
         val zBot = min(0f, vis.minOfOrNull { it.lv * p.floorH } ?: 0f)
         val zBotV = if (terrV) min(zBot, min(p.terrain.minMax().first, min(p.terrain.platZ, 0f)) - 0.6f) else zBot
-        val maxH = zTop - zBotV + roofRise(p, levelBounds(p, tlv))
+        val maxH = zTop - zBotV + (p.allRoofs.filter { it.enabled }.maxOfOrNull { rf -> p.roofGeom(rf)?.let { g -> roofRise(p, rf, g.b) } ?: 0f } ?: 0f)
         val cz = zBotV + maxH / 2
         val cY = cos(yaw); val sY = sin(yaw); val cP = cos(pitch); val sP = sin(pitch)
         val dist = ext * 3f

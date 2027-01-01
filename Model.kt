@@ -336,6 +336,7 @@ enum class WallCat(val label: String, val t: Float, val h: Float, val mat: Mat, 
     CLOTURE("Clôture", 0.15f, 2.0f, Mat.PARPAING, 0.15f),
     SOUTENEMENT("Soutènement", 0.30f, 2.0f, Mat.BETON, 0f),
     ACROTERE("Acrotère", 0.15f, 0.6f, Mat.BETON, 0f),
+    ALLEGE("Mur d'allège", 0.15f, 1.0f, Mat.PARPAING, 0f),
     TOLE("Clôture tôle", 0.05f, 2.0f, Mat.TOLE, 0f)
 }
 
@@ -344,7 +345,9 @@ data class Wall(
     val h: Float = 2.5f, val t: Float = 0.2f, val mat: Mat = Mat.ENDUIT, val tint: Int = -1,
     val chainH: Float = 0f, val chainMat: Mat = Mat.BETON,
     val cat: WallCat = WallCat.PORTEUR, val chainBotH: Float = 0f, val chainExtra: Float = 0.03f,
-    val chainRound: Boolean = false, val lv: Int = 0
+    val chainRound: Boolean = false, val lv: Int = 0,
+    /** Pied du mur : hauteur (m) au-dessus du sol de l'étage où il commence. 0 = il part du sol ; sur une dalle surélevée, c'est le dessus de la dalle. h reste la hauteur du HAUT du mur, mesurée depuis le sol de l'étage. */
+    val zb: Float = 0f
 ) { val len: Float get() = hypot(bx - ax, by - ay) }
 
 data class Opening(
@@ -352,6 +355,9 @@ data class Opening(
     val w: Float, val sill: Float, val h: Float, val mat: Mat, val tint: Int = -1, val shape: OShape = OShape.RECT,
     val flipSide: Boolean = false, val flipHinge: Boolean = false, val kind: OKind = OKind.BATTANT
 )
+
+/** Aperçu d'une pose : kind 0 = trait épais (porte, fenêtre) de (x1,y1) à (x2,y2), épaisseur th ; kind 1 = rectangle centré en (x1,y1) de x2 × y2 (poteau). */
+class Ghost(val kind: Int, val x1: Float, val y1: Float, val x2: Float, val y2: Float, val th: Float)
 
 data class Poteau(val id: Long, val x: Float, val y: Float, val size: Float = 0.3f, val depth: Float = 0.3f, val round: Boolean = false, val h: Float = 2.5f, val mat: Mat = Mat.BETON, val tint: Int = -1, val lv: Int = 0)
 
@@ -420,10 +426,18 @@ fun barreDefaults(kind: BarKind): Barre = when (kind) {
     BarKind.GARDE_CORPS -> Barre(0, kind, 0f, 0f, 0f, 0f, w = 0.05f, h = 1.0f, z = 0f, mat = Mat.ACIER, style = RailStyle.BARREAUX)
 }
 
+/**
+ * Un toit. zone = null : il couvre tout le bâtiment ; sinon (x0, y0, x1, y1) en m : il ne couvre que cette zone,
+ * celle des murs choisis (la maison peut ainsi porter plusieurs toits).
+ */
 data class Roof(
     val enabled: Boolean = false, val type: RoofType = RoofType.GABLE, val ridgeX: Boolean = true,
-    val pitch: Float = 30f, val overhang: Float = 0.4f, val thick: Float = 0.15f, val mat: Mat = Mat.TUILE, val tint: Int = -1
+    val pitch: Float = 30f, val overhang: Float = 0.4f, val thick: Float = 0.15f, val mat: Mat = Mat.TUILE, val tint: Int = -1,
+    val zone: List<Float>? = null
 )
+
+/** Où un toit se pose : emprise des murs (x0, y0, x1, y1), étage qui le porte, hauteur du dessus des murs et un mur de l'étage (pour la teinte des pignons). */
+class RoofGeom(val b: FloatArray, val lv: Int, val zt: Float, val wall: Wall)
 
 sealed class Sel {
     data class W(val id: Long) : Sel()
@@ -661,12 +675,41 @@ class Project {
     /** Taille de la prochaine fenêtre de toit (largeur, longueur en m). */
     var roofWin by mutableStateOf(0.78f to 1.18f)
     var roof by mutableStateOf(Roof())
+    /** Toits supplémentaires (le toit principal est roof). Chaque toit se pose sur sa zone. */
+    var roofs2 by mutableStateOf<List<Roof>>(emptyList())
+    /** Toit réglé dans l'onglet Toit : 0 = principal, 1… = les suivants. */
+    var roofSel by mutableStateOf(0)
+    /** Choix de la zone d'un toit sur le plan : vrai pendant que l'écran attend les murs à couvrir (non enregistré). */
+    var roofPick by mutableStateOf(false)
+    /** Le toit en cours de choix vient d'être ajouté : si on annule, il est retiré. */
+    var roofPickNew by mutableStateOf(false)
+    val allRoofs: List<Roof> get() = listOf(roof) + roofs2
+    fun roofAt(i: Int): Roof = allRoofs.getOrElse(i) { roof }
+    fun setRoofAt(i: Int, r: Roof) {
+        if (i <= 0) roof = r
+        else if (i - 1 < roofs2.size) roofs2 = roofs2.toMutableList().also { it[i - 1] = r }
+    }
+    /** Allume ou éteint tous les toits. */
+    fun setRoofsEnabled(on: Boolean) { roof = roof.copy(enabled = on); roofs2 = roofs2.map { it.copy(enabled = on) } }
+    val roofsOn: Boolean get() = allRoofs.any { it.enabled }
     var style by mutableStateOf(HouseStyle.MODERN)
     var multi by mutableStateOf<List<Sel>>(emptyList())
     var sel: Sel?
         get() = multi.lastOrNull()
         set(v) { multi = if (v == null) emptyList() else listOf(v) }
     var squareOn by mutableStateOf(true)
+
+    // ---- cordeau : ce qu'on pose s'aligne sur l'existant
+    /** Le cordeau est tendu : murs, poteaux, portes et fenêtres s'alignent sur ce qui est déjà posé. Réglage du document (enregistré). */
+    var cordeau by mutableStateOf(Cordeau.parDefaut)
+    /** Traits de guidage du cordeau, montrés sur le plan pendant la pose (non enregistrés). */
+    var guides by mutableStateOf<List<Cordeau.Guide>>(emptyList())
+    /** Distance d'accroche du cordeau en mètres : l'écran la règle selon le zoom pour qu'elle reste la même au doigt. */
+    var cordTol = 0.12f
+    /** Aperçu de ce qui va être posé (porte, fenêtre, poteau) pendant que le doigt glisse. */
+    var ghost by mutableStateOf<Ghost?>(null)
+    /** Rectangle de sélection tendu au doigt (x0, y0, x1, y1 en m) ; null = aucun. */
+    var marquee by mutableStateOf<FloatArray?>(null)
 
     // ---- niveaux du bâtiment
     var level by mutableStateOf(0)
@@ -717,6 +760,151 @@ class Project {
         val id = nextId++
         texts.add(tplText.copy(id = id, text = nm, x = cx, y = cy, lv = lv, lead = false, lx = 0f, ly = 0f, show = 0, rot = 0f))
         textTick++
+    }
+
+    // ---- verrouillage objet par objet
+    /**
+     * Objets verrouillés un par un (« W12 » = le mur 12). Un objet verrouillé reste visible et se choisit encore (pour le déverrouiller),
+     * mais ne se déplace plus, ne se modifie plus et ne se supprime plus. Réglage du document : il n'est pas dans « Retour ».
+     */
+    var locks by mutableStateOf<Set<String>>(emptySet())
+    /** Message à montrer une fois à l'écran (l'écran l'affiche puis le remet à null). */
+    var notice by mutableStateOf<String?>(null)
+
+    fun lockKey(s: Sel): String = when (s) {
+        is Sel.W -> "W" + s.id; is Sel.O -> "O" + s.id; is Sel.C -> "C" + s.id; is Sel.S -> "S" + s.id
+        is Sel.D -> "D" + s.id; is Sel.T -> "T" + s.id; is Sel.L -> "L" + s.id; is Sel.P -> "P" + s.id
+        is Sel.X -> "X" + s.id; is Sel.G -> "G" + s.id; is Sel.B -> "B" + s.id; is Sel.K -> "K" + s.id
+    }
+    private fun keySel(k: String): Sel? {
+        val id = k.drop(1).toLongOrNull() ?: return null
+        return when (k.firstOrNull()) {
+            'W' -> Sel.W(id); 'O' -> Sel.O(id); 'C' -> Sel.C(id); 'S' -> Sel.S(id); 'D' -> Sel.D(id); 'T' -> Sel.T(id)
+            'L' -> Sel.L(id); 'P' -> Sel.P(id); 'X' -> Sel.X(id); 'G' -> Sel.G(id); 'B' -> Sel.B(id); 'K' -> Sel.K(id)
+            else -> null
+        }
+    }
+    private fun exists(s: Sel): Boolean = when (s) {
+        is Sel.W -> walls.any { it.id == s.id }; is Sel.O -> openings.any { it.id == s.id }; is Sel.C -> columns.any { it.id == s.id }
+        is Sel.S -> slabs.any { it.id == s.id }; is Sel.D -> decos.any { it.id == s.id }; is Sel.T -> stairs.any { it.id == s.id }
+        is Sel.L -> texts.any { it.id == s.id }; is Sel.P -> pegs.any { it.id == s.id }; is Sel.X -> axes.any { it.id == s.id }
+        is Sel.G -> drawings.any { it.id == s.id }; is Sel.B -> barres.any { it.id == s.id }; is Sel.K -> coupes.any { it.id == s.id }
+    }
+    fun isLocked(s: Sel) = lockKey(s) in locks
+    private fun wallLocked(id: Long) = ("W" + id) in locks
+    /** Objets verrouillés qui existent encore (les clés d'objets supprimés depuis ne comptent pas). */
+    fun lockedList(): List<Sel> = locks.mapNotNull { keySel(it) }.filter { exists(it) }
+    fun lockedCount(): Int = lockedList().size
+    /** Nombre d'éléments verrouillés parmi ceux qui sont choisis. */
+    fun lockedInSel(): Int = multi.count { isLocked(it) }
+
+    /** Verrouille ce qui est choisi. Renvoie le message à montrer. */
+    fun lockSel(): String {
+        if (multi.isEmpty()) return "Choisissez d'abord ce qu'il faut verrouiller"
+        val n = multi.count { !isLocked(it) }
+        locks = locks + multi.map { lockKey(it) }
+        return when (n) { 0 -> "Déjà verrouillé"; 1 -> "Verrouillé : il ne bougera plus"; else -> "$n éléments verrouillés" }
+    }
+    /** Déverrouille ce qui est choisi. */
+    fun unlockSel(): String {
+        if (multi.isEmpty()) return "Choisissez d'abord ce qu'il faut déverrouiller"
+        val n = multi.count { isLocked(it) }
+        locks = locks - multi.map { lockKey(it) }.toSet()
+        return when (n) { 0 -> "Rien n'était verrouillé"; 1 -> "Déverrouillé"; else -> "$n éléments déverrouillés" }
+    }
+    /** Déverrouille tout le projet. Renvoie le nombre d'éléments libérés. */
+    fun unlockAll(): Int { val n = lockedCount(); locks = emptySet(); return n }
+    /** Choisit tous les éléments verrouillés du niveau pour les voir (et les déverrouiller). */
+    fun selectLocked(): String {
+        val l = lockedList().filter { s ->
+            when (s) {
+                is Sel.W -> walls.any { it.id == s.id && it.lv == level }
+                is Sel.O -> openings.any { o -> o.id == s.id && walls.any { it.id == o.wallId && it.lv == level } }
+                is Sel.C -> columns.any { it.id == s.id && it.lv == level }
+                is Sel.S -> slabs.any { it.id == s.id && it.lv == level }
+                is Sel.D -> decos.any { it.id == s.id && it.lv == level }
+                is Sel.T -> stairs.any { it.id == s.id && it.lv == level }
+                is Sel.L -> texts.any { it.id == s.id && it.lv == level }
+                is Sel.P -> pegs.any { it.id == s.id && it.lv == level }
+                is Sel.G -> drawings.any { it.id == s.id && it.lv == level }
+                is Sel.B -> barres.any { it.id == s.id && it.lv == level }
+                else -> true
+            }
+        }
+        multi = l
+        return if (l.isEmpty()) "Aucun élément verrouillé sur ce niveau" else "${l.size} élément" + (if (l.size > 1) "s" else "") + " verrouillé" + (if (l.size > 1) "s" else "") + " choisi" + (if (l.size > 1) "s" else "")
+    }
+    /** Où poser le cadenas d'un élément verrouillé sur le plan du niveau affiché (null = pas sur ce niveau). */
+    fun lockAnchor(s: Sel): Pair<Float, Float>? = when (s) {
+        is Sel.W -> walls.firstOrNull { it.id == s.id && it.lv == level }?.let { (it.ax + it.bx) / 2 to (it.ay + it.by) / 2 }
+        is Sel.O -> openings.firstOrNull { it.id == s.id }?.let { opCenter(it) }
+        is Sel.C -> columns.firstOrNull { it.id == s.id && it.lv == level }?.let { it.x to it.y }
+        is Sel.S -> slabs.firstOrNull { it.id == s.id && it.lv == level && it.pts.isNotEmpty() }?.let { sl -> sl.pts.map { it.first }.average().toFloat() to sl.pts.map { it.second }.average().toFloat() }
+        is Sel.D -> decos.firstOrNull { it.id == s.id && it.lv == level }?.let { it.x to it.y }
+        is Sel.T -> stairs.firstOrNull { it.id == s.id && it.lv == level }?.let { it.x to it.y }
+        is Sel.L -> texts.firstOrNull { it.id == s.id && it.lv == level }?.let { it.x to it.y }
+        is Sel.P -> pegs.firstOrNull { it.id == s.id && it.lv == level }?.let { it.x to it.y }
+        is Sel.G -> drawings.firstOrNull { it.id == s.id && it.lv == level }?.let { d -> val q = dessinPts(d); if (q.isEmpty()) null else q.map { it.first }.average().toFloat() to q.map { it.second }.average().toFloat() }
+        is Sel.B -> barres.firstOrNull { it.id == s.id && it.lv == level }?.let { (it.ax + it.bx) / 2 to (it.ay + it.by) / 2 }
+        is Sel.X -> axes.firstOrNull { it.id == s.id }?.let { (it.x1 + it.x2) / 2 to (it.y1 + it.y2) / 2 }
+        is Sel.K -> coupes.firstOrNull { it.id == s.id }?.let { (it.x1 + it.x2) / 2 to (it.y1 + it.y2) / 2 }
+    }
+
+    /** Un élément verrouillé ne se modifie pas : message à montrer et refus. */
+    private fun editOk(s: Sel): Boolean {
+        if (!isLocked(s)) return true
+        notice = "Cet élément est verrouillé : déverrouillez-le pour le modifier"
+        return false
+    }
+    // modifications faites depuis les panneaux de réglages : refusées sur un élément verrouillé
+    fun editWall(w: Wall) { if (editOk(Sel.W(w.id))) updateWall(w) }
+    fun editOpening(o: Opening) { if (editOk(Sel.O(o.id))) updateOpening(o) }
+    fun editColumn(c: Poteau) { if (editOk(Sel.C(c.id))) updateColumn(c) }
+    fun editSlab(sl: Slab) { if (editOk(Sel.S(sl.id))) updateSlab(sl) }
+    fun editDeco(d: Deco) { if (editOk(Sel.D(d.id))) updateDeco(d) }
+    fun editStair(st: Stair) { if (editOk(Sel.T(st.id))) updateStair(st) }
+    fun editBarre(b: Barre) { if (editOk(Sel.B(b.id))) updateBarre(b) }
+
+    // ---- sélection par zone
+    /** Zone : false = le nouveau choix remplace l'ancien ; true = il s'ajoute. */
+    var marqueeAdd by mutableStateOf(false)
+
+    /**
+     * Choisit tout ce que le rectangle (a)–(b) couvre sur le niveau. Tiré de gauche à droite : seulement ce qui est entièrement dedans.
+     * Tiré de droite à gauche : tout ce que le rectangle touche. Les calques cachés ou bloqués ne se choisissent pas. Renvoie le message à montrer.
+     */
+    fun selectInRect(ax: Float, ay: Float, bx: Float, by: Float, add: Boolean = false): String {
+        val crossing = bx < ax
+        val r = Zones.rect(ax, ay, bx, by)
+        fun hit(pts: List<Pair<Float, Float>>, closed: Boolean) = if (crossing) Zones.touches(r, pts, closed) else Zones.inside(r, pts)
+        val found = ArrayList<Sel>()
+        val lv = level
+        if (calqueTouchable(Calque.MURS)) for (w in walls) if (w.lv == lv && hit(Zones.wallBox(w.ax, w.ay, w.bx, w.by, w.t), true)) found.add(Sel.W(w.id))
+        if (calqueTouchable(Calque.OUVERTURES)) for (o in openings) {
+            val wl = walls.firstOrNull { it.id == o.wallId && it.lv == lv } ?: continue
+            val len = wl.len; if (len < 1e-4f) continue
+            val ux = (wl.bx - wl.ax) / len; val uy = (wl.by - wl.ay) / len
+            val cx = wl.ax + (wl.bx - wl.ax) * o.t; val cy = wl.ay + (wl.by - wl.ay) * o.t
+            if (hit(listOf((cx - ux * o.w / 2) to (cy - uy * o.w / 2), (cx + ux * o.w / 2) to (cy + uy * o.w / 2)), false)) found.add(Sel.O(o.id))
+        }
+        if (calqueTouchable(Calque.STRUCTURE)) {
+            for (c in columns) if (c.lv == lv && hit(Zones.box(c.x, c.y, c.size, c.depth), true)) found.add(Sel.C(c.id))
+            for (b in barres) if (b.lv == lv && hit(listOf(b.ax to b.ay, b.bx to b.by), false)) found.add(Sel.B(b.id))
+        }
+        for (sl in slabs) if (sl.lv == lv && calqueTouchable(slabCalque(sl)) && hit(sl.pts, true)) found.add(Sel.S(sl.id))
+        if (calqueTouchable(Calque.MOBILIER)) for (d in decos) if (d.lv == lv && hit(Zones.box(d.x, d.y, d.w, d.d, d.rot), true)) found.add(Sel.D(d.id))
+        if (calqueTouchable(Calque.ESCALIERS)) for (st in stairs) if (st.lv == lv) {
+            val g = stairGeo(st)
+            if (hit(Zones.box(st.x, st.y, g.hu * 2, g.hv * 2, st.rot), true)) found.add(Sel.T(st.id))
+        }
+        if (calqueTouchable(Calque.TEXTES)) for (t in texts) if (t.lv == lv && hit(listOf(t.x to t.y), false)) found.add(Sel.L(t.id))
+        if (calqueTouchable(Calque.PIQUETS)) for (g in pegs) if (g.lv == lv && hit(listOf(g.x to g.y), false)) found.add(Sel.P(g.id))
+        if (calqueTouchable(Calque.DESSINS)) for (d in drawings) if (d.lv == lv && hit(dessinPts(d), d.kind == DKind.HATCH || d.closed)) found.add(Sel.G(d.id))
+        val res = if (add) (multi + found).distinct() else found
+        multi = res
+        val n = found.size
+        return if (n == 0) (if (crossing) "Rien dans la zone" else "Rien d'entièrement dans la zone : tirez de droite à gauche pour prendre aussi ce que la zone touche")
+            else (if (n == 1) "1 élément choisi" else "$n éléments choisis") + (if (crossing) " (la zone touche)" else " (entièrement dans la zone)")
     }
 
     /** Ajoute / retire un élément de la sélection (null = tout désélectionner). */
@@ -828,9 +1016,48 @@ class Project {
         snapshot(); val id = nextId++; walls.add(w.copy(id = id, lv = level))
         healJunctions(setOf(id), 0.05f); sel = Sel.W(id)
     }
-    fun addWalls(list: List<Wall>) {
+    /**
+     * Dessus (m, depuis le sol de l'étage) de la dalle surélevée qui porte le point (x, y), à moins de tol du bord ; 0 s'il n'y en a pas.
+     * Une dalle est « surélevée » quand son dessous est à au moins 25 cm du sol de l'étage (posée sur des poteaux, par exemple).
+     */
+    fun slabTopAt(x: Float, y: Float, lv: Int, tol: Float = 0f): Float {
+        var best = 0f
+        for (sl in slabs) {
+            if (sl.lv != lv || sl.pts.size < 3 || sl.z < 0.25f) continue
+            if (sl.sub != SlabSub.DALLE && sl.sub != SlabSub.BALCON && sl.sub != SlabSub.TERRASSE) continue
+            if (sl.sub == SlabSub.DALLE && sl.name != "Dalle") continue            // gazon, tapis : décor du sol
+            var on = inside(sl.pts, x, y)
+            if (!on && tol > 0f) for (i in sl.pts.indices) {
+                val a = sl.pts[i]; val b = sl.pts[(i + 1) % sl.pts.size]
+                if (segDist(x, y, a.first, a.second, b.first, b.second) <= tol) { on = true; break }
+            }
+            if (on) best = max(best, sl.z + sl.t)
+        }
+        return best
+    }
+
+    /** Pied qu'aurait ce mur s'il se posait sur la dalle qui le porte (milieu et deux bouts sur la dalle) ; 0 s'il part du sol. */
+    fun wallBaseFor(w: Wall): Float {
+        val lv = w.lv
+        val zm = slabTopAt((w.ax + w.bx) / 2, (w.ay + w.by) / 2, lv, 0.15f)
+        val za = slabTopAt(w.ax, w.ay, lv, 0.15f)
+        val zz = slabTopAt(w.bx, w.by, lv, 0.15f)
+        if (zm <= 0f || za <= 0f || zz <= 0f) return 0f
+        return minOf(zm, za, zz)
+    }
+
+    /**
+     * autoBase : un mur tracé sur une dalle surélevée (posée sur des poteaux, par exemple) prend son pied sur la dalle au lieu de partir du sol :
+     * son pied est le dessus de la dalle, et sa hauteur se compte à partir de là.
+     */
+    fun addWalls(list: List<Wall>, autoBase: Boolean = false) {
         snapshot(); var first = 0L; val ids = HashSet<Long>()
-        list.forEachIndexed { i, w -> val id = nextId++; ids.add(id); if (i == 0) first = id; walls.add(w.copy(id = id, lv = level)) }
+        list.forEachIndexed { i, w0 ->
+            val id = nextId++; ids.add(id); if (i == 0) first = id
+            var w = w0.copy(id = id, lv = level)
+            if (autoBase && w.zb <= 0f) { val b = wallBaseFor(w); if (b > 0f) w = w.copy(zb = b, h = b + w.h) }
+            walls.add(w)
+        }
         healJunctions(ids, 0.05f)
         sel = if (list.size == 1) Sel.W(first) else null
         regleSur = 0L
@@ -842,7 +1069,7 @@ class Project {
         slabs.add(sl); sel = Sel.S(id)
     }
     fun addColumn(x: Float, y: Float) {
-        val (sx, sy) = snap(x, y); snapshot()
+        val (sx, sy) = snapG(x, y); snapshot()
         val id = nextId++; columns.add(tplCol.copy(id = id, x = sx, y = sy, lv = level)); sel = Sel.C(id)
     }
     fun updateWall(w: Wall) { val i = walls.indexOfFirst { it.id == w.id }; if (i >= 0) walls[i] = w }
@@ -1090,18 +1317,24 @@ class Project {
 
     /** Pose l'objet choisi en (x, y). Renvoie un message si la pose est refusée (fenêtre de toit sans toit, par exemple). */
     fun addDeco(x: Float, y: Float, forceType: DecoType? = null): String? {
-        val (sx, sy) = snap(x, y)
+        val (sx, sy) = if (forceType == DecoType.ROOF_WIN) snap(x, y) else snapG(x, y)
         val li = if (forceType != null) null else tplLib
         val t = forceType ?: li?.type ?: tplDeco
         var rot = 0f
         if (t == DecoType.ROOF_WIN) {
-            if (!roof.enabled || roof.type == RoofType.FLAT) return "Une fenêtre de toit se pose sur un toit à pente : activez-le d'abord dans l'onglet Toit"
+            val pentes = allRoofs.filter { it.enabled && it.type != RoofType.FLAT }
+            if (pentes.isEmpty()) return "Une fenêtre de toit se pose sur un toit à pente : activez-le d'abord dans l'onglet Toit"
             if (walls.none { it.lv == level }) return "Dessinez d'abord les murs de la maison"
-            if (level != topWallLevel()) return "Passez au dernier étage (" + levelName(topWallLevel()) + ") pour poser une fenêtre de toit"
-            val b = levelBounds(level)
-            if (sx < b[0] - roof.overhang || sx > b[2] + roof.overhang || sy < b[1] - roof.overhang || sy > b[3] + roof.overhang)
-                return "Touchez l'intérieur du toit, au-dessus de la maison"
-            rot = if (roof.ridgeX) 0f else 90f
+            val cand = pentes.mapNotNull { r -> roofGeom(r)?.let { g -> Triple(r, g, roofRect(r)!!) } }
+            val ici = cand.filter { it.second.lv == level }
+            if (ici.isEmpty()) {
+                val c0 = cand.firstOrNull()
+                return if (c0 != null && c0.first.zone != null) "Passez à l'étage qui porte le toit (" + levelName(c0.second.lv) + ") pour poser une fenêtre de toit"
+                else "Passez au dernier étage (" + levelName(topWallLevel()) + ") pour poser une fenêtre de toit"
+            }
+            val sur = ici.firstOrNull { sx >= it.third[0] && sx <= it.third[2] && sy >= it.third[1] && sy <= it.third[3] }
+                ?: return "Touchez l'intérieur du toit, au-dessus de la maison"
+            rot = if (sur.first.ridgeX) 0f else 90f
         }
         snapshot()
         val id = nextId++
@@ -1120,6 +1353,87 @@ class Project {
         if (ws.isEmpty()) return floatArrayOf(0f, 0f, 0f, 0f)
         return floatArrayOf(ws.minOf { min(it.ax, it.bx) }, ws.minOf { min(it.ay, it.by) }, ws.maxOf { max(it.ax, it.bx) }, ws.maxOf { max(it.ay, it.by) })
     }
+    /**
+     * Où se pose le toit r. Sans zone : sur le dernier étage visible (all = vrai : sur le dernier étage, quelle que soit la vue 3D).
+     * Avec zone : sur les murs qui sont dans la zone, à l'étage le plus haut où il y en a. Null s'il n'y a pas de mur pour le porter.
+     */
+    fun roofGeom(r: Roof, all: Boolean = false): RoofGeom? {
+        val maxLv = if (all) Int.MAX_VALUE else viewTo
+        val z = r.zone
+        if (z == null) {
+            val tl = walls.filter { it.lv <= maxLv }.maxOfOrNull { it.lv } ?: return null
+            val tw = walls.filter { it.lv == tl }
+            if (tw.isEmpty()) return null
+            return RoofGeom(levelBounds(tl), tl, tl * floorH + tw.maxOf { it.h }, tw.first())
+        }
+        if (z.size < 4) return null
+        val m = 0.15f
+        val inZ = walls.filter { it.lv <= maxLv && it.ax >= z[0] - m && it.bx >= z[0] - m && it.ax <= z[2] + m && it.bx <= z[2] + m && it.ay >= z[1] - m && it.by >= z[1] - m && it.ay <= z[3] + m && it.by <= z[3] + m }
+        if (inZ.isEmpty()) return null
+        val tl = inZ.maxOf { it.lv }
+        val tw = inZ.filter { it.lv == tl }
+        return RoofGeom(floatArrayOf(z[0], z[1], z[2], z[3]), tl, tl * floorH + tw.maxOf { it.h }, tw.first())
+    }
+
+    /** Emprise du toit r avec son débord (x0, y0, x1, y1), ou null s'il n'a pas de mur pour le porter. */
+    fun roofRect(r: Roof, all: Boolean = false): FloatArray? {
+        val g = roofGeom(r, all) ?: return null
+        val o = r.overhang
+        return floatArrayOf(g.b[0] - o, g.b[1] - o, g.b[2] + o, g.b[3] + o)
+    }
+
+    /** Emprise (x0, y0, x1, y1) des murs choisis, ou null si aucun mur n'est choisi. */
+    fun selectedWallsZone(): List<Float>? {
+        val ws = multi.filterIsInstance<Sel.W>().mapNotNull { s -> walls.firstOrNull { it.id == s.id } }
+        if (ws.isEmpty()) return null
+        return listOf(ws.minOf { min(it.ax, it.bx) }, ws.minOf { min(it.ay, it.by) }, ws.maxOf { max(it.ax, it.bx) }, ws.maxOf { max(it.ay, it.by) })
+    }
+
+    /**
+     * Pose un toit sur les murs choisis. Le premier toit qui n'est pas encore posé quelque part (éteint, ou qui couvre tout) prend cette zone ;
+     * sinon un nouveau toit, de même style que le dernier, est ajouté. Renvoie le message à montrer.
+     */
+    fun roofOnSelection(): String {
+        val z = selectedWallsZone() ?: return "Choisissez d'abord les murs qui portent le toit"
+        if (z[2] - z[0] < 0.3f || z[3] - z[1] < 0.3f) return "Zone trop petite pour un toit : choisissez des murs qui forment un volume"
+        val list = allRoofs
+        val i = list.indexOfFirst { !it.enabled || it.zone == null }
+        val idx: Int
+        if (i >= 0) { setRoofAt(i, list[i].copy(enabled = true, zone = z)); idx = i }
+        else { roofs2 = roofs2 + list.last().copy(enabled = true, zone = z); idx = allRoofs.size - 1 }
+        roofSel = idx
+        return if (allRoofs.size == 1) "Toit posé sur les murs choisis" else "Toit " + (idx + 1) + " posé sur les murs choisis"
+    }
+
+    /** Ajoute un toit (même style que le toit choisi) dont la zone reste à désigner. */
+    fun addRoof() {
+        roofs2 = roofs2 + allRoofs.last().copy(enabled = true, zone = null)
+        roofSel = allRoofs.size - 1
+    }
+
+    /** Retire le toit n (le toit principal est seulement éteint, remis à zéro). */
+    fun removeRoof(n: Int) {
+        if (n <= 0) { if (roofs2.isEmpty()) roof = roof.copy(enabled = false, zone = null) else { roof = roofs2.first(); roofs2 = roofs2.drop(1) } }
+        else if (n - 1 < roofs2.size) roofs2 = roofs2.filterIndexed { k, _ -> k != n - 1 }
+        roofSel = roofSel.coerceIn(0, allRoofs.size - 1)
+    }
+
+    /** Valide le choix de zone fait sur le plan : le toit en cours prend la zone des murs choisis. */
+    fun roofPickApply(): String {
+        val z = selectedWallsZone() ?: return "Choisissez d'abord les murs qui portent ce toit (touchez-les, ou tendez une zone sur le plan)"
+        if (z[2] - z[0] < 0.3f || z[3] - z[1] < 0.3f) return "Zone trop petite pour un toit : choisissez des murs qui forment un volume"
+        setRoofAt(roofSel, roofAt(roofSel).copy(enabled = true, zone = z))
+        roofPick = false; roofPickNew = false
+        multi = emptyList()
+        return "Toit posé sur les murs choisis"
+    }
+
+    /** Abandonne le choix de zone ; un toit tout juste ajouté est retiré. */
+    fun roofPickCancel() {
+        if (roofPickNew && roofSel > 0) removeRoof(roofSel)
+        roofPick = false; roofPickNew = false
+    }
+
     fun updateDeco(d: Deco) { val i = decos.indexOfFirst { it.id == d.id }; if (i >= 0) decos[i] = d }
     fun duplicateDeco(id: Long) {
         val d = decos.firstOrNull { it.id == id } ?: return
@@ -1921,7 +2235,12 @@ class Project {
     fun updateSlab(s: Slab) { val i = slabs.indexOfFirst { it.id == s.id }; if (i >= 0) slabs[i] = s }
 
     fun deleteSel() {
-        val list = multi
+        val all = multi
+        if (all.isEmpty()) return
+        // un élément verrouillé ne se supprime pas ; un mur non plus tant qu'une de ses portes ou fenêtres est verrouillée
+        val blocked = all.filter { s -> isLocked(s) || (s is Sel.W && openings.any { o -> o.wallId == s.id && ("O" + o.id) in locks }) }
+        if (blocked.isNotEmpty()) notice = if (blocked.size == 1) "Cet élément est verrouillé : il n'a pas été supprimé" else "${blocked.size} éléments verrouillés n'ont pas été supprimés"
+        val list = all.filter { it !in blocked }
         if (list.isEmpty()) return
         snapshot()
         for (s in list) {
@@ -1940,7 +2259,7 @@ class Project {
                 is Sel.K -> { coupes.removeAll { it.id == s.id } }
             }
         }
-        multi = emptyList()
+        multi = blocked
     }
 
     /** Arrondit une longueur au pas d'accrochage choisi (0 = libre : au millimètre). */
@@ -1959,6 +2278,47 @@ class Project {
             if (hypot(x - mx, y - my) < 0.2f) return rm(mx) to rm(my)
         }
         return snapRound(x) to snapRound(y)
+    }
+
+    /**
+     * Comme snap, mais le cordeau (s'il est tendu) aligne aussi le point sur les murs, poteaux, portes et fenêtres déjà posés.
+     * Les traits de guidage sont gardés dans guides pour être dessinés sur le plan.
+     */
+    fun snapG(x: Float, y: Float): Pair<Float, Float> {
+        val base = snap(x, y)
+        if (!cordeau) { if (guides.isNotEmpty()) guides = emptyList(); return base }
+        val onEnd = walls.any { (it.lv == level || it.lv == level - 1) && (hypot(base.first - it.ax, base.second - it.ay) < 0.001f || hypot(base.first - it.bx, base.second - it.by) < 0.001f) }
+        if (onEnd) { guides = emptyList(); return base }
+        val rs = Cordeau.refs(this)
+        val r = Cordeau.align(rs, x, y, cordTol)
+        val nx = if (r.alignX) r.x else base.first
+        val ny = if (r.alignY) r.y else base.second
+        // le point posé sur la grille tombe peut-être exactement sur un alignement : on le montre aussi
+        val f = Cordeau.align(rs, nx, ny, 0.004f)
+        guides = f.guides
+        return nx to ny
+    }
+
+    /** Efface l'aperçu de pose et les traits du cordeau. */
+    fun endPreview() { ghost = null; if (guides.isNotEmpty()) guides = emptyList() }
+
+    /** Aperçu d'une porte ou d'une fenêtre pendant que le doigt glisse : où elle se posera, et les traits du cordeau. */
+    fun previewOpening(x: Float, y: Float, type: OType) {
+        val s = openingSpot(x, y, type)
+        if (s == null) { ghost = null; if (guides.isNotEmpty()) guides = emptyList(); return }
+        val wl = s.first; val t = s.second
+        val w = (if (type == OType.DOOR) tplDoor else tplWin).w
+        val len = wl.len
+        val ux = (wl.bx - wl.ax) / len; val uy = (wl.by - wl.ay) / len
+        val cx = wl.ax + (wl.bx - wl.ax) * t; val cy = wl.ay + (wl.by - wl.ay) * t
+        ghost = Ghost(0, cx - ux * w / 2, cy - uy * w / 2, cx + ux * w / 2, cy + uy * w / 2, wl.t)
+        guides = s.third
+    }
+
+    /** Aperçu d'un poteau pendant que le doigt glisse. */
+    fun previewColumn(x: Float, y: Float) {
+        val (sx, sy) = snapG(x, y)
+        ghost = Ghost(1, sx, sy, tplCol.size, tplCol.depth, 0f)
     }
 
     fun nearestWall(x: Float, y: Float, maxD: Float): Pair<Wall, Float>? {
@@ -1992,6 +2352,7 @@ class Project {
     /** Déplace une extrémité d'un mur (atB = fin) ; les murs reliés à ce coin suivent. */
     fun moveEnd(id: Long, atB: Boolean, nx: Float, ny: Float) {
         val w = walls.firstOrNull { it.id == id } ?: return
+        if (!editOk(Sel.W(id))) return
         val px = if (atB) w.bx else w.ax; val py = if (atB) w.by else w.ay
         for ((o, isA) in linkedAt(px, py, id)) updateWall(if (isA) o.copy(ax = nx, ay = ny) else o.copy(bx = nx, by = ny))
         updateWall(if (atB) w.copy(bx = nx, by = ny) else w.copy(ax = nx, ay = ny))
@@ -2161,6 +2522,7 @@ class Project {
         val first = w.copy(bx = px, by = py)
         val second = w.copy(id = nextId++, ax = px, ay = py)
         updateWall(first); walls.add(second)
+        if (("W" + id) in locks) locks = locks + ("W" + second.id)
         for (o in openings.toList()) {
             if (o.wallId != id) continue
             val pos = o.t * l
@@ -2190,6 +2552,7 @@ class Project {
         val list = walls.toList()
         for (a in list) {
             if (ids != null && a.id !in ids) continue
+            if (isLocked(Sel.W(a.id))) continue          // un mur verrouillé ne bouge pas, même d'un centimètre
             val al = a.len
             if (al < 0.05f) continue
             for (end in 0..1) {
@@ -2249,6 +2612,7 @@ class Project {
      */
     fun setWallLength(id: Long, newLen: Float, side: Int = 0) {
         val w = walls.firstOrNull { it.id == id } ?: return
+        if (!editOk(Sel.W(id))) return
         val l = w.len.coerceAtLeast(1e-4f)
         val nl = newLen.coerceAtLeast(0.1f)
         val ux = (w.bx - w.ax) / l; val uy = (w.by - w.ay) / l
@@ -2285,6 +2649,7 @@ class Project {
 
     fun setWallAngle(id: Long, deg: Float) {
         val w = walls.firstOrNull { it.id == id } ?: return
+        if (!editOk(Sel.W(id))) return
         val r = Math.toRadians(deg.toDouble())
         moveB(w, w.ax + w.len * cos(r).toFloat(), w.ay + w.len * sin(r).toFloat())
     }
@@ -2312,6 +2677,7 @@ class Project {
     /** Fait pivoter le mur voisin autour du coin pour obtenir l'angle voulu. */
     fun setCornerAngle(id: Long, atEnd: Boolean, deg: Float) {
         val w = walls.firstOrNull { it.id == id } ?: return
+        if (!editOk(Sel.W(id))) return
         val nb = endNeighbor(w, atEnd) ?: return
         val n = nb.first; val nStart = nb.second
         val l = w.len; val ol = n.len
@@ -2358,6 +2724,7 @@ class Project {
     fun joinWalls(idA: Long, idB: Long): String {
         val a = walls.firstOrNull { it.id == idA } ?: return "Mur introuvable"
         val b = walls.firstOrNull { it.id == idB } ?: return "Mur introuvable"
+        if (isLocked(Sel.W(idA)) || isLocked(Sel.W(idB))) return "Un des murs est verrouillé : déverrouillez-le d'abord"
         val ad = a.len; val bd = b.len
         if (ad < 1e-3f || bd < 1e-3f) return "Mur trop court"
         if (a.lv != b.lv) return "Les deux murs doivent être sur le même niveau"
@@ -2395,6 +2762,7 @@ class Project {
     /** Coupe un mur en deux à une mesure (depuis le début A ou depuis la fin B). */
     fun cutWall(id: Long, dist: Float, fromEnd: Boolean): String {
         val w = walls.firstOrNull { it.id == id } ?: return "Mur introuvable"
+        if (isLocked(Sel.W(id))) return "Ce mur est verrouillé : déverrouillez-le pour le couper"
         val l = w.len
         val d = if (fromEnd) l - dist else dist
         if (d < 0.1f || d > l - 0.1f) return "Mesure hors du mur (0 à %.2f m)".format(l)
@@ -2711,6 +3079,7 @@ class Project {
             o.put("chainH", w.chainH.toDouble()); o.put("chainMat", w.chainMat.name); o.put("cat", w.cat.name)
             o.put("chainBotH", w.chainBotH.toDouble()); o.put("chainExtra", w.chainExtra.toDouble()); o.put("chainRound", w.chainRound)
             if (w.lv != 0) o.put("lv", w.lv)
+            if (w.zb > 0f) o.put("zb", w.zb.toDouble())
             wa.put(o)
         }
         root.put("walls", wa)
@@ -2852,11 +3221,19 @@ class Project {
         root.put("pegLines", pegLines); root.put("pegDiag", pegDiag); root.put("pegOuter", pegOuter)
         root.put("gridStep", gridStep.toDouble()); root.put("snapStep", snapStep.toDouble()); root.put("snapEnds", snapEnds)
         root.put("snapMid", snapMid); root.put("mmOn", mmOn)
-        val r = JSONObject()
-        r.put("enabled", roof.enabled); r.put("type", roof.type.name); r.put("ridgeX", roof.ridgeX)
-        r.put("pitch", roof.pitch.toDouble()); r.put("overhang", roof.overhang.toDouble()); r.put("thick", roof.thick.toDouble())
-        r.put("mat", roof.mat.name); r.put("tint", roof.tint)
-        root.put("roof", r)
+        root.put("cordeau", cordeau)
+        val lka = JSONArray(); for (k in lockedList().map { lockKey(it) }) lka.put(k)
+        root.put("locks", lka)
+        fun roofJson(rf: Roof): JSONObject {
+            val r = JSONObject()
+            r.put("enabled", rf.enabled); r.put("type", rf.type.name); r.put("ridgeX", rf.ridgeX)
+            r.put("pitch", rf.pitch.toDouble()); r.put("overhang", rf.overhang.toDouble()); r.put("thick", rf.thick.toDouble())
+            r.put("mat", rf.mat.name); r.put("tint", rf.tint)
+            rf.zone?.let { z -> val za = JSONArray(); for (v in z) za.put(v.toDouble()); r.put("zone", za) }
+            return r
+        }
+        root.put("roof", roofJson(roof))
+        if (roofs2.isNotEmpty()) { val ra = JSONArray(); for (rf in roofs2) ra.put(roofJson(rf)); root.put("roofsMore", ra) }
         root.put("style", style.name)
         root.put("level", level); root.put("lvMin", lvMin); root.put("lvMax", lvMax); root.put("floorH", floorH.toDouble())
         root.put("fondH", fond.h.toDouble()); root.put("fondD", fond.d.toDouble()); root.put("fondSoub", fond.soub)
@@ -2876,7 +3253,7 @@ class Project {
                     h = o.fl("h", 2.5f), t = o.fl("t", 0.2f), mat = o.enm("mat", Mat.ENDUIT), tint = o.tn("tint"),
                     chainH = o.fl("chainH", 0f), chainMat = o.enm("chainMat", Mat.BETON), cat = o.enm("cat", WallCat.PORTEUR),
                     chainBotH = o.fl("chainBotH", 0f), chainExtra = o.fl("chainExtra", 0.03f),
-                    chainRound = o.optBoolean("chainRound", false), lv = o.optInt("lv", 0)))
+                    chainRound = o.optBoolean("chainRound", false), lv = o.optInt("lv", 0), zb = o.fl("zb", 0f)))
                 maxId = max(maxId, o.getLong("id"))
             }
         }
@@ -3027,12 +3404,16 @@ class Project {
         pegLines = root.optBoolean("pegLines", true); pegDiag = root.optBoolean("pegDiag", true); pegOuter = root.optBoolean("pegOuter", false)
         gridStep = root.fl("gridStep", 1f).coerceIn(0f, 10f); snapStep = root.fl("snapStep", 0.1f).coerceIn(0f, 10f)
         snapEnds = root.optBoolean("snapEnds", true); snapMid = root.optBoolean("snapMid", false); mmOn = root.optBoolean("mmOn", false)
-        root.optJSONObject("roof")?.let { r ->
-            roof = Roof(
-                enabled = r.optBoolean("enabled", false), type = r.enm("type", RoofType.GABLE), ridgeX = r.optBoolean("ridgeX", true),
-                pitch = r.fl("pitch", 30f), overhang = r.fl("overhang", 0.4f), thick = r.fl("thick", 0.15f),
-                mat = r.enm("mat", Mat.TUILE), tint = r.tn("tint"))
-        }
+        cordeau = root.optBoolean("cordeau", true)
+        locks = root.optJSONArray("locks")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
+        fun roofRead(r: JSONObject) = Roof(
+            enabled = r.optBoolean("enabled", false), type = r.enm("type", RoofType.GABLE), ridgeX = r.optBoolean("ridgeX", true),
+            pitch = r.fl("pitch", 30f), overhang = r.fl("overhang", 0.4f), thick = r.fl("thick", 0.15f),
+            mat = r.enm("mat", Mat.TUILE), tint = r.tn("tint"),
+            zone = r.optJSONArray("zone")?.let { za -> if (za.length() >= 4) (0 until 4).map { za.getDouble(it).toFloat() } else null })
+        roof = root.optJSONObject("roof")?.let { roofRead(it) } ?: Roof()
+        roofs2 = root.optJSONArray("roofsMore")?.let { ra -> (0 until ra.length()).map { roofRead(ra.getJSONObject(it)) } } ?: emptyList()
+        roofSel = 0; roofPick = false; roofPickNew = false
         style = root.enm("style", HouseStyle.MODERN)
         fond = FondSet(root.fl("fondH", 0.40f).coerceIn(0.2f, 1.5f), root.fl("fondD", 0.80f).coerceIn(0.3f, 3f), root.optBoolean("fondSoub", true))
         terrain = root.optJSONObject("terrain")?.let { Terrain.fromJson(it) } ?: Terrain()
@@ -3048,15 +3429,26 @@ class Project {
         healJunctions()
     }
 
-    fun addOpening(x: Float, y: Float, type: OType): Boolean {
-        val (wl, t) = nearestWall(x, y, 0.5f) ?: return false
+    /** Où se poserait une porte ou une fenêtre touchée en (x, y) : le mur, la position t sur ce mur (alignée par le cordeau s'il est tendu) et les traits de guidage. */
+    private fun openingSpot(x: Float, y: Float, type: OType): Triple<Wall, Float, List<Cordeau.Guide>>? {
+        val (wl, t0) = nearestWall(x, y, 0.5f) ?: return null
         val tpl = if (type == OType.DOOR) tplDoor else tplWin
-        if (wl.len < tpl.w + 0.1f) return false
+        if (wl.len < tpl.w + 0.1f) return null
         val half = tpl.w / 2 / wl.len
+        var t = t0.coerceIn(half, 1 - half)
+        var g: List<Cordeau.Guide> = emptyList()
+        if (cordeau) { val r = Cordeau.alignOpening(this, wl, t, tpl.w, maxOf(cordTol, 0.1f)); t = r.first; g = r.second }
+        return Triple(wl, t, g)
+    }
+
+    fun addOpening(x: Float, y: Float, type: OType): Boolean {
+        val (wl, t, g) = openingSpot(x, y, type) ?: return false
+        val tpl = if (type == OType.DOOR) tplDoor else tplWin
         snapshot()
         val id = nextId++
-        openings.add(tpl.copy(id = id, wallId = wl.id, t = t.coerceIn(half, 1 - half)))
+        openings.add(tpl.copy(id = id, wallId = wl.id, t = t))
         sel = Sel.O(id)
+        guides = g
         return true
     }
 
@@ -3212,7 +3604,7 @@ class Project {
         snapshot()
         mvStart = x to y; mvFixed = null
         mvWall = null; mvCol = null; mvOp = null; mvSlab = null; mvDeco = null; mvStair = null; mvText = null; mvPeg = null; mvDraw = null; mvBarre = null; mvLinked = emptyList(); mvMode = 0
-        val cur = multi
+        val cur = multi.filter { !isLocked(it) }
         gWalls = cur.filterIsInstance<Sel.W>().mapNotNull { s -> walls.firstOrNull { it.id == s.id } }
         val wid = gWalls.map { it.id }.toSet()
         gCols = cur.filterIsInstance<Sel.C>().mapNotNull { s -> columns.firstOrNull { it.id == s.id } }
@@ -3228,7 +3620,7 @@ class Project {
         val linked = ArrayList<Pair<Wall, Boolean>>()
         if (followLinked) {
             for (w in gWalls) for (o in walls) {
-                if (o.id in wid || o.lv != w.lv) continue
+                if (o.id in wid || o.lv != w.lv || wallLocked(o.id)) continue
                 for ((px, py) in listOf(w.ax to w.ay, w.bx to w.by)) {
                     if (hypot(o.ax - px, o.ay - py) < 0.01f) linked.add(o to true)
                     if (hypot(o.bx - px, o.by - py) < 0.01f) linked.add(o to false)
@@ -3265,6 +3657,7 @@ class Project {
     /** Déplace exactement la sélection de (dx, dy) mètres (flèches du panneau). */
     fun nudge(dx: Float, dy: Float) {
         if (multi.isEmpty()) return
+        if (multi.all { isLocked(it) }) { notice = "Ce qui est choisi est verrouillé : déverrouillez-le pour le déplacer"; return }
         if (multi.any { it is Sel.X }) { nudgeAxe(dx, dy); return }
         if (multi.any { it is Sel.K }) { nudgeCoupe(dx, dy); return }
         beginGroup(0f, 0f)
@@ -3281,6 +3674,7 @@ class Project {
             val hit = pick(x, y, max(0.35f, grab))
             val inGroup = hit != null && (hit in multi ||
                 (hit is Sel.O && (openings.firstOrNull { it.id == hit.id }?.let { o -> Sel.W(o.wallId) in multi } ?: false)))
+            if (inGroup && multi.all { isLocked(it) }) { notice = "Ce qui est choisi est verrouillé : déverrouillez-le pour le déplacer"; return false }
             if (inGroup) { beginGroup(x, y); return true }
             return false          // à côté du groupe : rien ne bouge (pour changer de sélection, touchez avec l'outil Choisir)
         }
@@ -3293,6 +3687,7 @@ class Project {
             if (cb != null && (hypot(x - cb.ax, y - cb.ay) < grab || hypot(x - cb.bx, y - cb.by) < grab)) s = cur
         }
         if (s == null) s = pick(x, y, max(0.35f, grab)) ?: return false
+        if (isLocked(s)) { notice = "Cet élément est verrouillé : déverrouillez-le pour le déplacer"; return false }
         // un mur pris par le milieu, avec « murs reliés suivent » : il se déplace comme un groupe d'un seul mur
         if (s is Sel.W && followLinked) {
             val fw = walls.firstOrNull { it.id == s.id }
@@ -3317,7 +3712,7 @@ class Project {
                     val py = if (mvMode == 1) w.ay else w.by
                     val linked = ArrayList<Pair<Wall, Boolean>>()
                     for (o in walls) {
-                        if (o.id == w.id || o.lv != w.lv) continue
+                        if (o.id == w.id || o.lv != w.lv || wallLocked(o.id)) continue
                         if (hypot(o.ax - px, o.ay - py) < 0.01f) linked.add(o to true)
                         if (hypot(o.bx - px, o.by - py) < 0.01f) linked.add(o to false)
                     }
@@ -3640,6 +4035,7 @@ class Project {
     /** Un appui sur le plan avec l'outil Ajuster. Retourne le message à afficher. */
     fun trimTap(x: Float, y: Float): String {
         val hit = nearestWall(x, y, 0.4f)
+        if (hit != null && isLocked(Sel.W(hit.first.id))) return "Ce mur est verrouillé : déverrouillez-le pour l'ajuster"
         when (trimMode) {
             0 -> {
                 val w = hit?.first ?: return "Touchez un mur (du côté à garder)"
@@ -3755,7 +4151,7 @@ class Project {
     private fun normDeg(a: Float): Float { var r = a % 360f; if (r < 0f) r += 360f; if (r >= 359.995f) r = 0f; return r }
 
     /** Éléments que l'on peut tourner ou retourner (les portes et fenêtres suivent leur mur ; les axes ne se transforment pas). */
-    private fun transformable(): List<Sel> = multi.filter { it !is Sel.O && it !is Sel.X && it !is Sel.K }
+    private fun transformable(): List<Sel> = multi.filter { it !is Sel.O && it !is Sel.X && it !is Sel.K && !isLocked(it) }
 
     /** Rectangle (xmin, ymin, xmax, ymax) qui contient les points de la sélection, ou null si rien n'est choisi. */
     fun selBounds(): FloatArray? {
@@ -3828,7 +4224,7 @@ class Project {
 
     /** Tourne la sélection autour de son centre. deg > 0 : dans le sens des aiguilles d'une montre (comme à l'écran). */
     fun rotateSel(deg: Float): String {
-        val b = selBounds() ?: return if (multi.any { it is Sel.X || it is Sel.K }) "Les axes et les traits de coupe ne se tournent pas" else "Touchez d'abord ce qu'il faut tourner"
+        val b = selBounds() ?: return if (multi.any { isLocked(it) }) "Les éléments choisis sont verrouillés : déverrouillez-les d'abord" else if (multi.any { it is Sel.X || it is Sel.K }) "Les axes et les traits de coupe ne se tournent pas" else "Touchez d'abord ce qu'il faut tourner"
         val d = deg % 360f
         if (abs(d) < 0.01f) return "Entrez un angle (par exemple 90)"
         val cx = (b[0] + b[2]) / 2; val cy = (b[1] + b[3]) / 2
@@ -3846,7 +4242,7 @@ class Project {
 
     /** Retourne la sélection comme dans un miroir. leftRight = vrai : le gauche passe à droite ; faux : le haut passe en bas. */
     fun mirrorSel(leftRight: Boolean): String {
-        val b = selBounds() ?: return if (multi.any { it is Sel.X || it is Sel.K }) "Les axes et les traits de coupe ne se retournent pas" else "Touchez d'abord ce qu'il faut retourner"
+        val b = selBounds() ?: return if (multi.any { isLocked(it) }) "Les éléments choisis sont verrouillés : déverrouillez-les d'abord" else if (multi.any { it is Sel.X || it is Sel.K }) "Les axes et les traits de coupe ne se retournent pas" else "Touchez d'abord ce qu'il faut retourner"
         val cx = (b[0] + b[2]) / 2; val cy = (b[1] + b[3]) / 2
         snapshot()
         if (leftRight) mapSelection({ x, y -> (2 * cx - x) to y }, { -it }, { -it }, true, false)
@@ -3967,8 +4363,9 @@ class Project {
 
     /** Coupe chaque mur choisi en n parties égales. Refuse de couper une porte ou une fenêtre en deux. */
     fun divideWalls(n: Int): String {
-        val ws = multi.filterIsInstance<Sel.W>().mapNotNull { s -> walls.firstOrNull { it.id == s.id } }
-        if (ws.isEmpty()) return "Choisissez le mur à diviser"
+        val allW = multi.filterIsInstance<Sel.W>().mapNotNull { s -> walls.firstOrNull { it.id == s.id } }
+        val ws = allW.filter { !isLocked(Sel.W(it.id)) }
+        if (ws.isEmpty()) return if (allW.isNotEmpty()) "Les murs choisis sont verrouillés : déverrouillez-les d'abord" else "Choisissez le mur à diviser"
         if (n < 2) return "Choisissez au moins 2 parties"
         val parts = n.coerceAtMost(20)
         for (w in ws) {
@@ -4112,7 +4509,7 @@ class Project {
                     else if (os != 0) { val ext = if (os == 1) front else back; val inn = if (os == 1) back else front; "extérieur ${f} m  ·  intérieur ${f} m".format(ext, inn) }
                     else "faces ${f} m et ${f} m".format(max(front, back), min(front, back))
                 measures = listOf(MLine(w.ax, w.ay, w.bx, w.by, "${f} m".format(l)))
-                measureInfo = "Mur : axe ${f} m  ·  %s  ·  épaisseur %d cm  ·  hauteur ${f} m".format(l, txt, (w.t * 100).roundToInt(), w.h)
+                measureInfo = "Mur : axe ${f} m  ·  %s  ·  épaisseur %d cm  ·  hauteur ${f} m".format(l, txt, (w.t * 100).roundToInt(), w.h - w.zb)
                 return
             }
         }

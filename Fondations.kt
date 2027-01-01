@@ -45,7 +45,7 @@ object Fond {
         val lv0 = niveau(p)
         val out = ArrayList<Slab>()
         for (wl in p.walls) {
-            if (wl.lv != lv0 || !porteur(wl) || wl.len < 0.05f) continue
+            if (wl.lv != lv0 || wl.zb > 0f || !porteur(wl) || wl.len < 0.05f) continue          // un mur posé sur une dalle n'a pas de semelle
             val w = largeur(wl); val hw = w / 2
             val ux = (wl.bx - wl.ax) / wl.len; val uy = (wl.by - wl.ay) / wl.len
             val nx = -uy * hw; val ny = ux * hw
@@ -66,7 +66,7 @@ object Fond {
     fun radier(p: Project, s: FondSet): List<Slab> {
         val lv0 = niveau(p)
         var x0 = Float.MAX_VALUE; var y0 = Float.MAX_VALUE; var x1 = -Float.MAX_VALUE; var y1 = -Float.MAX_VALUE
-        for (wl in p.walls) if (wl.lv == lv0) for (pt in listOf(wl.ax to wl.ay, wl.bx to wl.by)) {
+        for (wl in p.walls) if (wl.lv == lv0 && wl.zb <= 0f) for (pt in listOf(wl.ax to wl.ay, wl.bx to wl.by)) {
             x0 = min(x0, pt.first - wl.t / 2); y0 = min(y0, pt.second - wl.t / 2); x1 = max(x1, pt.first + wl.t / 2); y1 = max(y1, pt.second + wl.t / 2)
         }
         if (x0 > x1) return emptyList()

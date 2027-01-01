@@ -100,7 +100,7 @@ object Coupes {
                 xs.add(st.x + u * cr - v * sr); ys.add(st.y + u * sr + v * cr)
             }
         }
-        toitDe(p)?.let { xs.add(it.x0); xs.add(it.x1); ys.add(it.y0); ys.add(it.y1) }
+        for (it in toitsDe(p)) { xs.add(it.x0); xs.add(it.x1); ys.add(it.y0); ys.add(it.y1) }
         if (xs.isEmpty()) return p.bounds()
         return floatArrayOf(xs.min(), ys.min(), xs.max(), ys.max())
     }
@@ -270,14 +270,24 @@ object Coupes {
     // ---------------------------------------------------------------------------------------------- le toit
     private class Toit(val r: Roof, val x0: Float, val x1: Float, val y0: Float, val y1: Float, val zt: Float, val mur: Wall)
 
-    private fun toitDe(p: Project): Toit? {
-        val r = p.roof
-        if (!r.enabled) return null
-        val tl = p.walls.maxOfOrNull { it.lv } ?: return null
-        val tw = p.walls.filter { it.lv == tl }
-        if (tw.isEmpty()) return null
-        val b = niveauBounds(p, tl); val o = r.overhang
-        return Toit(r, b[0] - o, b[2] + o, b[1] - o, b[3] + o, tl * p.floorH + tw.maxOf { it.h }, tw.first())
+    /** Les toits du bâtiment : chacun sur sa zone (le toit principal couvre tout tant qu'aucune zone n'est choisie). */
+    private fun toitsDe(p: Project): List<Toit> {
+        val res = ArrayList<Toit>()
+        for (r in p.allRoofs) {
+            if (!r.enabled) continue
+            val o = r.overhang
+            if (r.zone == null) {
+                val tl = p.walls.maxOfOrNull { it.lv } ?: continue
+                val tw = p.walls.filter { it.lv == tl }
+                if (tw.isEmpty()) continue
+                val b = niveauBounds(p, tl)
+                res.add(Toit(r, b[0] - o, b[2] + o, b[1] - o, b[3] + o, tl * p.floorH + tw.maxOf { it.h }, tw.first()))
+            } else {
+                val g = p.roofGeom(r, true) ?: continue
+                res.add(Toit(r, g.b[0] - o, g.b[2] + o, g.b[1] - o, g.b[3] + o, g.zt, g.wall))
+            }
+        }
+        return res
     }
 
     /** Hauteur du dessus du toit au point (x, y), ou null hors du toit. */
@@ -302,8 +312,9 @@ object Coupes {
     }
 
     /** Hauteur du faîtage (point le plus haut du toit), ou null s'il n'y a pas de toit. */
-    fun hauteurToit(p: Project): Float? {
-        val t = toitDe(p) ?: return null
+    fun hauteurToit(p: Project): Float? = toitsDe(p).mapNotNull { hauteurUnToit(p, it) }.maxOrNull()
+
+    private fun hauteurUnToit(p: Project, t: Toit): Float? {
         val r = t.r
         if (r.type == RoofType.FLAT) return t.zt + r.thick + (if (p.style == HouseStyle.MODERN) 0.5f + 0.06f else 0f)
         val bw = t.x1 - t.x0; val bd = t.y1 - t.y0
@@ -430,8 +441,9 @@ object Coupes {
         // ---- murs
         for (wl in p.walls) {
             if (wl.len < 1e-3f) continue
-            val hEff = if (above(wl.lv)) max(wl.h, fh) else wl.h
-            val zb = wl.lv * fh
+            // hauteur du corps du mur, comptée à partir de son pied (le pied est au sol, ou sur une dalle surélevée)
+            val hEff = (if (above(wl.lv)) max(wl.h, fh) else wl.h) - wl.zb
+            val zb = wl.lv * fh + wl.zb
             val q = quadMur(p, wl)
             val l = wl.len
             val wdx = (wl.bx - wl.ax) / l; val wdy = (wl.by - wl.ay) / l
@@ -483,7 +495,7 @@ object Coupes {
                 val u0 = us.min(); val u1 = us.max()
                 val depth = fr.maxOf { v.prof(it.first, it.second) }
                 if (u1 - u0 > 0.004f) {
-                    val bas = if (wl.lv == 0 && platZ < -0.01f) platZ else zb
+                    val bas = if (wl.lv == 0 && wl.zb <= 0f && platZ < -0.01f) platZ else zb
                     fond.add(Item(depth, Poly(rect(u0, u1, bas, zb + hEff), fill, H_AUCUN), null))
                     suivre(bas, zb + hEff)
                     for (sp in spans) {
@@ -501,8 +513,12 @@ object Coupes {
         // ---- planchers sous chaque pièce
         if (v.coupe) for (lv in lvls) {
             val ivs = ArrayList<Pt>()
-            for (room in p.rooms(lv)) ivs.addAll(intervalles(room, v))
-            for (wl in p.walls) if (wl.lv == lv && wl.len > 1e-3f) ivs.addAll(intervalles(quadMur(p, wl), v))
+            // une pièce portée par une dalle surélevée n'a pas de plancher au sol : c'est la dalle qui la porte
+            for (room in p.rooms(lv)) {
+                if (room.isNotEmpty() && p.slabTopAt(room.sumOf { it.first.toDouble() }.toFloat() / room.size, room.sumOf { it.second.toDouble() }.toFloat() / room.size, lv) > 0f) continue
+                ivs.addAll(intervalles(room, v))
+            }
+            for (wl in p.walls) if (wl.lv == lv && wl.zb <= 0f && wl.len > 1e-3f) ivs.addAll(intervalles(quadMur(p, wl), v))
             for ((s0, s1) in fusion(ivs)) bloc(s0, s1, lv * fh - PLANCHER, lv * fh, H_BETON, BETON_CLAIR)
         }
 
@@ -549,8 +565,7 @@ object Coupes {
         }
 
         // ---- toit
-        val toit = toitDe(p)
-        if (toit != null) {
+        for (toit in toitsDe(p)) {
             val r = toit.r
             if (r.type == RoofType.FLAT) {
                 val rc = clair(if (r.tint != -1) r.tint else r.mat.base, 0.2f)
@@ -671,7 +686,7 @@ object Coupes {
                     lo = min(lo, us.min()); hi = max(hi, us.max())
                     if (q.minOf { v.prof(it.first, it.second) } > pMin + wl.t + 0.1f) continue
                     val l = wl.len; val wdx = (wl.bx - wl.ax) / l; val wdy = (wl.by - wl.ay) / l
-                    for (sp in spansDe(p, wl, if (above(wl.lv)) max(wl.h, fh) else wl.h)) {
+                    for (sp in spansDe(p, wl, (if (above(wl.lv)) max(wl.h, fh) else wl.h) - wl.zb)) {
                         val ua = v.u(wl.ax + wdx * sp.a, wl.ay + wdy * sp.a); val ub = v.u(wl.ax + wdx * sp.e, wl.ay + wdy * sp.e)
                         if (abs(ua - ub) >= 0.12f) { pts.add(min(ua, ub)); pts.add(max(ua, ub)) }
                     }

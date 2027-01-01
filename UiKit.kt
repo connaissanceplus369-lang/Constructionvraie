@@ -67,9 +67,9 @@ fun ToolBtn(
 
 /** Petit bouton rond avec une icône seule (zoom, recentrer…). */
 @Composable
-fun RoundIcon(ico: Ico, size: Dp = 42.dp, onClick: () -> Unit) {
+fun RoundIcon(ico: Ico, size: Dp = 42.dp, on: Boolean = false, onColor: Color = Color(0xFF2E7D32), onClick: () -> Unit) {
     Box(
-        Modifier.size(size).clip(CircleShape).background(Color(0xE60D2A6B)).clickable { onClick() },
+        Modifier.size(size).clip(CircleShape).background(if (on) onColor else Color(0xE60D2A6B)).clickable { onClick() },
         contentAlignment = Alignment.Center
     ) { IconGlyph(ico, size * 0.57f, Color.White) }
 }

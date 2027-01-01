@@ -396,7 +396,7 @@ fun ShapeSizeRow(p: Project, tool: Tool, forme: Forme) {
                         p.addBarreShape(if (tool == Tool.BEAM) BarKind.POUTRE else BarKind.GARDE_CORPS, pts, forme != Forme.LINE)?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
                     } else if (p.subtractOn) {
                         Toast.makeText(ctx, if (tool == Tool.WALL) p.subtractFromWalls(pts) else p.subtractFromSlabs(pts, tool == Tool.SURFACE), Toast.LENGTH_LONG).show()
-                    } else if (tool == Tool.WALL) p.addWalls(p.outlineWalls(pts, p.tplWall, forme != Forme.LINE)) else if (tool == Tool.SURFACE) p.addSurface(pts) else p.addSlab(pts)
+                    } else if (tool == Tool.WALL) p.addWalls(p.outlineWalls(pts, p.tplWall, forme != Forme.LINE), autoBase = true) else if (tool == Tool.SURFACE) p.addSurface(pts) else p.addSlab(pts)
                 }
         }
     }
@@ -460,7 +460,19 @@ fun WallPanel(w: Wall, p: Project? = null, onChange: (Wall) -> Unit) {
         LabeledSlider("Longueur", w.len, 0.3f..30f, { "%.2f m".format(it) }) { p.setWallLength(w.id, it, side) }
     }
     LabeledSlider("Épaisseur", w.t, 0.05f..0.50f, { "${(it * 100).roundToInt()} cm" }) { onChange(w.copy(t = it)) }
-    LabeledSlider("Hauteur", w.h, 0.3f..6f, { "%.2f m".format(it) }) { onChange(w.copy(h = it)) }
+    // « Hauteur » = le corps du mur, à partir de son pied ; le pied est au sol, ou sur une dalle surélevée
+    val corps = w.h - w.zb
+    LabeledSlider("Hauteur", corps, 0.3f..6f, { "%.2f m".format(it) }) { onChange(w.copy(h = w.zb + it)) }
+    if (p != null) {
+        LabeledSlider("Pied du mur", w.zb, 0f..5f, { if (it < 0.01f) "au sol" else "%.2f m".format(it) }) { v -> onChange(w.copy(zb = v, h = v + corps)) }
+        val dalle = p.wallBaseFor(w)
+        if (dalle > 0.01f || w.zb > 0.01f) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (dalle > 0.01f) Chip("Poser sur la dalle (%.2f m)".format(dalle), kotlin.math.abs(w.zb - dalle) < 0.005f) { onChange(w.copy(zb = dalle, h = dalle + corps)) }
+                Chip("Au sol", w.zb < 0.01f) { onChange(w.copy(zb = 0f, h = corps)) }
+            }
+        }
+    }
     if (p != null && w.len > 0.01f) {
         LabeledSlider("Angle du mur", p.wallAngle(w), 0f..360f, { "${it.roundToInt()}°" }) { p.setWallAngle(w.id, it) }
         for (cn in p.cornerAngles(w)) {
@@ -470,7 +482,7 @@ fun WallPanel(w: Wall, p: Project? = null, onChange: (Wall) -> Unit) {
     Text("Catégorie de mur", fontSize = 12.sp)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         WallCat.values().forEach { c ->
-            Chip(c.label, w.cat == c) { onChange(w.copy(cat = c, t = c.t, h = c.h, mat = c.mat, chainH = c.chainH)) }
+            Chip(c.label, w.cat == c) { onChange(w.copy(cat = c, t = c.t, h = w.zb + c.h, mat = c.mat, chainH = c.chainH)) }
         }
     }
     if (p != null && w.len > 0.5f) {
@@ -1190,7 +1202,7 @@ fun CalquesMenu(p: Project) {
     val alerte = p.calquesBloques.isNotEmpty() || (p.calquesCaches - CALQUES_CACHES).isNotEmpty()
     Box {
         // rond, comme les boutons de zoom : il se range dans la colonne de droite, qui ne manque jamais de place
-        Box(Modifier.size(38.dp).clip(CircleShape).background(Color(0xE60D2A6B)).clickable { open = true }, contentAlignment = Alignment.Center) {
+        Box(Modifier.size(36.dp).clip(CircleShape).background(Color(0xE60D2A6B)).clickable { open = true }, contentAlignment = Alignment.Center) {
             IconGlyph(Ico.CALQUES, 22.dp, Color.White)
         }
         if (alerte) Box(Modifier.align(Alignment.TopEnd).size(12.dp).clip(CircleShape).background(Color(0xFFFFD54F)).border(1.5.dp, Color.White, CircleShape))
@@ -1218,6 +1230,16 @@ fun CalquesMenu(p: Project) {
                             contentAlignment = Alignment.Center
                         ) { IconGlyph(Ico.LOCK, 18.dp, if (bloque) Color.White else Color(0xFF90A4AE)) }
                     }
+                }
+                // verrouillage objet par objet (un mur précis, une porte précise…), à part des calques entiers
+                val nl = p.lockedCount()
+                val ctxL = LocalContext.current
+                Spacer(Modifier.height(4.dp))
+                Text("Objets verrouillés un par un : $nl", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0D2A6B))
+                Text("Choisissez un élément sur le plan puis touchez le cadenas pour le verrouiller.", fontSize = 11.sp, color = Color.Gray)
+                if (nl > 0) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Chip("Les montrer", false) { open = false; Toast.makeText(ctxL, p.selectLocked(), Toast.LENGTH_SHORT).show() }
+                    Chip("Tout déverrouiller", false) { val n = p.unlockAll(); Toast.makeText(ctxL, "$n élément" + (if (n > 1) "s" else "") + " déverrouillé" + (if (n > 1) "s" else ""), Toast.LENGTH_SHORT).show() }
                 }
                 Text("La vue 3D montre toujours tout.", Modifier.padding(top = 4.dp), fontSize = 11.sp, color = Color.Gray)
             }
@@ -1286,7 +1308,19 @@ fun SelectionBar(p: Project, tool: Tool) {
             }
         }
         Chip("Aucun", false) { p.toggleSel(null) }
+        if (tool == Tool.SELECT) Chip("Zone : " + (if (p.marqueeAdd) "elle s'ajoute" else "elle remplace"), p.marqueeAdd) { p.marqueeAdd = !p.marqueeAdd }
     }
+}
+
+/** Panneau d'un élément verrouillé : on ne peut que le déverrouiller. */
+@Composable
+fun LockedPanel(p: Project) {
+    val ctx = LocalContext.current
+    Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IconGlyph(Ico.LOCK, 24.dp, Color(0xFFEF6C00))
+        Text("Cet élément est verrouillé : il ne peut plus être déplacé, modifié ni supprimé.", Modifier.weight(1f), fontSize = 12.sp)
+    }
+    ToolBtn(Ico.UNLOCK, "Déverrouiller", true, Modifier.fillMaxWidth(), Color(0xFFEF6C00)) { Toast.makeText(ctx, p.unlockSel(), Toast.LENGTH_SHORT).show() }
 }
 
 @Composable
@@ -1326,6 +1360,13 @@ fun MultiPanel(p: Project) {
         Spacer(Modifier.width(6.dp))
         ToolBtn(Ico.TRASH, "Tout supprimer", false, Modifier.width(104.dp), Color(0xFFD32F2F)) { p.deleteSel() }
     }
+    // verrouillage : chaque élément choisi est verrouillé séparément
+    val nLock = p.lockedInSel()
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        ToolBtn(Ico.LOCK, "Verrouiller", false, Modifier.width(104.dp)) { Toast.makeText(ctx, p.lockSel(), Toast.LENGTH_SHORT).show() }
+        ToolBtn(Ico.UNLOCK, "Déverrouiller", false, Modifier.width(104.dp)) { Toast.makeText(ctx, p.unlockSel(), Toast.LENGTH_SHORT).show() }
+        if (nLock > 0) Text("$nLock verrouillé" + (if (nLock > 1) "s" else ""), fontSize = 12.sp, color = Color(0xFFEF6C00))
+    }
     val gs = p.multi.filterIsInstance<Sel.G>().map { it.id }
     if (gs.isNotEmpty()) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1340,11 +1381,14 @@ fun MultiPanel(p: Project) {
     } else {
         Text("Sélectionnez exactement 2 murs pour les joindre (coin, T ou croisement).", fontSize = 12.sp)
     }
+    if (ws.size >= 2) {
+        ToolBtn(Ico.ROOF, "Poser un toit sur ces murs", false, Modifier.fillMaxWidth()) { Toast.makeText(ctx, p.roofOnSelection(), Toast.LENGTH_SHORT).show() }
+    }
     if (ws.isNotEmpty()) {
         Text("Modifier les ${ws.size} murs sélectionnés", fontSize = 13.sp)
         WallPanel(ws.first()) { n ->
             ws.forEach { w ->
-                p.updateWall(w.copy(cat = n.cat, t = n.t, h = n.h, mat = n.mat, tint = n.tint, chainH = n.chainH,
+                p.editWall(w.copy(cat = n.cat, t = n.t, h = n.h, mat = n.mat, tint = n.tint, chainH = n.chainH,
                     chainBotH = n.chainBotH, chainExtra = n.chainExtra, chainMat = n.chainMat))
             }
         }
@@ -1422,6 +1466,7 @@ fun PropsPanel(
         tool == Tool.WINDOW -> { title = "Fenêtres"; hint = "Style des nouvelles fenêtres" }
         tool == Tool.STAIR -> { title = "Escalier"; hint = "Choisissez le type, puis touchez le plan" }
         tool == Tool.ENTRY -> { title = "Marches d'entrée"; hint = "Touchez le plan près d'une porte, elles se calent contre le mur" }
+        tool == Tool.SELECT -> { title = "Choisir"; hint = "Touchez un élément, ou glissez le doigt pour tendre une zone. De gauche à droite : ce qui est entièrement dans la zone. De droite à gauche : tout ce que la zone touche." }
     }
 
     // barre du panneau : toujours visible, très mince ; on la touche pour dérouler les réglages
@@ -1432,6 +1477,10 @@ fun PropsPanel(
         Text(title, Modifier.weight(1f).clickable { onOpen(!open) }.padding(vertical = 6.dp), fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         if (deletable) {
             if (sel !is Sel.X && sel !is Sel.K) MiniIcon(Ico.COPY, Color(0xFF0D2A6B)) { Toast.makeText(ctxP, p.duplicateSelection(0.5f, 0.5f), Toast.LENGTH_SHORT).show() }
+            if (sel != null && p.multi.size == 1) {
+                val lk = p.isLocked(sel)
+                MiniIcon(if (lk) Ico.UNLOCK else Ico.LOCK, if (lk) Color(0xFFEF6C00) else Color(0xFF546E7A)) { Toast.makeText(ctxP, if (lk) p.unlockSel() else p.lockSel(), Toast.LENGTH_SHORT).show() }
+            }
             MiniIcon(Ico.TRASH, Color(0xFFD32F2F)) { p.deleteSel() }
         }
         if (open) {
@@ -1463,18 +1512,19 @@ fun PropsPanel(
             tool == Tool.MEASURE -> MeasurePanel(p)
             tool == Tool.TRIM -> TrimPanel(p)
             p.multi.size >= 2 -> MultiPanel(p)
-            sel is Sel.W -> p.walls.firstOrNull { it.id == sel.id }?.let { wl -> WallPanel(wl, p) { n -> p.updateWall(n) } }
-            sel is Sel.O -> p.openings.firstOrNull { it.id == sel.id }?.let { OpeningPanel(it) { n -> p.updateOpening(n) } }
-            sel is Sel.C -> p.columns.firstOrNull { it.id == sel.id }?.let { ColumnPanel(it) { n -> p.updateColumn(n) } }
-            sel is Sel.S -> p.slabs.firstOrNull { it.id == sel.id }?.let { SlabPanel(it, p) { n -> p.updateSlab(n) } }
-            sel is Sel.D -> p.decos.firstOrNull { it.id == sel.id }?.let { DecoPanel(it, p) { n -> p.updateDeco(n) } }
-            sel is Sel.T -> p.stairs.firstOrNull { it.id == sel.id }?.let { StairPanel(it) { n -> p.updateStair(n) } }
+            sel != null && p.isLocked(sel) -> LockedPanel(p)
+            sel is Sel.W -> p.walls.firstOrNull { it.id == sel.id }?.let { wl -> WallPanel(wl, p) { n -> p.editWall(n) } }
+            sel is Sel.O -> p.openings.firstOrNull { it.id == sel.id }?.let { OpeningPanel(it) { n -> p.editOpening(n) } }
+            sel is Sel.C -> p.columns.firstOrNull { it.id == sel.id }?.let { ColumnPanel(it) { n -> p.editColumn(n) } }
+            sel is Sel.S -> p.slabs.firstOrNull { it.id == sel.id }?.let { SlabPanel(it, p) { n -> p.editSlab(n) } }
+            sel is Sel.D -> p.decos.firstOrNull { it.id == sel.id }?.let { DecoPanel(it, p) { n -> p.editDeco(n) } }
+            sel is Sel.T -> p.stairs.firstOrNull { it.id == sel.id }?.let { StairPanel(it) { n -> p.editStair(n) } }
             sel is Sel.L -> p.texts.firstOrNull { it.id == sel.id }?.let { tx ->
                 TextPanel(tx, true, { n -> p.styleText(n) }) { p.textDialog = TextDlg(tx.id, tx.x, tx.y, tx.text) }
                 if (tool == Tool.TEXT && !choosing) MovePad(p)
             }
             sel is Sel.G -> p.drawings.firstOrNull { it.id == sel.id }?.let { DessinPanel(it, p) }
-            sel is Sel.B -> p.barres.firstOrNull { it.id == sel.id }?.let { BarrePanel(it, p) { n -> p.updateBarre(n) } }
+            sel is Sel.B -> p.barres.firstOrNull { it.id == sel.id }?.let { BarrePanel(it, p) { n -> p.editBarre(n) } }
             sel is Sel.P -> PegPanel(p, p.pegs.firstOrNull { it.id == sel.id }, tool == Tool.PEG && !choosing)
             sel is Sel.X -> AxePanel(p, p.axes.firstOrNull { it.id == sel.id }, tool == Tool.PEG && !choosing)
             sel is Sel.K -> CoupePanel(p, p.coupes.firstOrNull { it.id == sel.id }, tool == Tool.SECTION && !choosing)
@@ -2151,12 +2201,33 @@ fun StairPanel(st: Stair, onChange: (Stair) -> Unit) {
 }
 
 @Composable
-fun RoofPanel(p: Project) {
-    val r = p.roof
-    fun upd(n: Roof) { p.roof = n.copy(enabled = true) }
+fun RoofPanel(p: Project, onPickOnPlan: () -> Unit) {
+    val ctx = LocalContext.current
+    val n = p.allRoofs.size
+    val idx = p.roofSel.coerceIn(0, n - 1)
+    val r = p.roofAt(idx)
+    fun upd(nr: Roof) { p.setRoofAt(idx, nr.copy(enabled = true)) }
     Column(Modifier.fillMaxWidth().heightIn(max = maxOf(140f, LocalConfiguration.current.screenHeightDp * 0.30f).dp).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp)) {
+        // un bâtiment peut porter plusieurs toits : chacun a sa zone
+        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            p.allRoofs.forEachIndexed { i, _ -> Chip("Toit " + (i + 1), i == idx) { p.roofSel = i } }
+            Chip("+ Ajouter un toit", false) { p.addRoof(); p.roofPickNew = true; onPickOnPlan() }
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Afficher le toit", Modifier.weight(1f)); Switch(checked = r.enabled, onCheckedChange = { p.roof = r.copy(enabled = it) })
+            Text("Afficher ce toit", Modifier.weight(1f)); Switch(checked = r.enabled, onCheckedChange = { p.setRoofAt(idx, r.copy(enabled = it)) })
+        }
+        Text("Où se pose ce toit ?", fontSize = 12.sp)
+        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Chip("Tout le bâtiment", r.zone == null) { upd(r.copy(zone = null)) }
+            Chip("Zone choisie", r.zone != null) { if (r.zone == null) onPickOnPlan() }
+            Chip("Choisir sur le plan", false) { onPickOnPlan() }
+        }
+        r.zone?.let { z ->
+            Text("Zone du toit : %.2f × %.2f m (les murs choisis sur le plan)".format(z[2] - z[0], z[3] - z[1]), fontSize = 11.sp, color = Color.Gray)
+            if (p.roofGeom(r, true) == null) Text("Aucun mur dans cette zone : choisissez-la de nouveau sur le plan.", fontSize = 11.sp, color = Color(0xFFD32F2F))
+        }
+        if (n > 1 || r.zone != null) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Chip(if (n > 1) "Retirer ce toit" else "Éteindre ce toit", false) { p.removeRoof(idx) }
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             RoofType.values().forEach { t -> Chip(t.label, r.type == t) { upd(r.copy(type = t)) } }
@@ -2167,11 +2238,29 @@ fun RoofPanel(p: Project) {
                 Chip("Faîtage sens X", r.ridgeX) { upd(r.copy(ridgeX = true)) }
                 Chip("Faîtage sens Y", !r.ridgeX) { upd(r.copy(ridgeX = false)) }
             }
+            if (r.type != RoofType.FLAT) Text("Un toit est un rectangle : pour une maison en L, posez deux toits (un par aile).", fontSize = 11.sp, color = Color.Gray)
         }
         LabeledSlider("Débord", r.overhang, 0f..1.2f, { "${(it * 100).roundToInt()} cm" }) { upd(r.copy(overhang = it)) }
         LabeledSlider("Épaisseur", r.thick, 0.05f..0.4f, { "${(it * 100).roundToInt()} cm" }) { upd(r.copy(thick = it)) }
         Text("Matériau", fontSize = 12.sp); MatRow(ROOF_MATS, r.mat) { upd(r.copy(mat = it)) }
         Text("Couleur", fontSize = 12.sp); TintRow(r.tint) { upd(r.copy(tint = it)) }
+    }
+}
+
+/** Barre posée sur le plan pendant le choix de la zone d'un toit. */
+@Composable
+fun RoofPickBar(p: Project, modifier: Modifier, onDone: () -> Unit) {
+    val ctx = LocalContext.current
+    val nW = p.multi.count { it is Sel.W }
+    Column(modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        InfoPill("Toit " + (p.roofSel + 1) + " : choisissez les murs qu'il couvre (touchez-les, ou glissez le doigt pour tendre une zone)", 0xDD0D2A6B, 2)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip("Poser le toit ici" + (if (nW > 0) " ($nW mur" + (if (nW > 1) "s" else "") + ")" else ""), true) {
+                Toast.makeText(ctx, p.roofPickApply(), Toast.LENGTH_SHORT).show()
+                if (!p.roofPick) onDone()
+            }
+            Chip("Annuler", false) { p.roofPickCancel(); onDone() }
+        }
     }
 }
 
@@ -2196,12 +2285,22 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
     LaunchedEffect(project.coupeVoir) {
         if (project.coupeVoir != 0L) { facMode = 2; coupeSel = project.coupeVoir; tab = 2; project.coupeVoir = 0L }
     }
+    // messages posés par le modèle (élément verrouillé…) : montrés une fois
+    LaunchedEffect(project.notice) {
+        project.notice?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show(); project.notice = null }
+    }
     var menu by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
     var full by remember { mutableStateOf(false) }          // plein écran : le plan seul, sans aucune barre
     var pickMode by remember { mutableStateOf(false) }      // dans un outil : choisir des éléments au lieu d'en ajouter
     var panelOpen by remember { mutableStateOf(false) }     // panneau de réglages du plan : fermé au départ
     var panelBig by remember { mutableStateOf(false) }
+    /** Choisir sur le plan où se pose le toit : on passe au plan avec l'outil Choisir, une barre propose de valider. */
+    fun startRoofPick() {
+        project.roofPick = true; project.sel = null
+        tool = Tool.SELECT; pickMode = false; tab = 0; panelOpen = false
+    }
+    LaunchedEffect(tab) { if (tab != 0 && project.roofPick) project.roofPickCancel() }
     var texts3d by remember { mutableStateOf(true) }        // textes écrits sur le plan, visibles en 3D
     var ceil3d by remember { mutableStateOf(Render.ceilings) }     // plafonds visibles en 3D
     var fond3d by remember { mutableStateOf(Render.fondations) }   // vue fouille : la terre ouverte pour montrer les semelles
@@ -2386,7 +2485,7 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text("Toit", Modifier.weight(1f), fontSize = 13.sp)
-                                    Switch(checked = project.roof.enabled, onCheckedChange = { project.roof = project.roof.copy(enabled = it) })
+                                    Switch(checked = project.roofsOn, onCheckedChange = { project.setRoofsEnabled(it) })
                                 }
                             }
                         }
@@ -2468,11 +2567,12 @@ fun App(project: Project, projName: String, onHome: () -> Unit) {
                         Text("Réglages du toit", Modifier.weight(1f).clickable { roofOpen = !roofOpen }.padding(vertical = 6.dp), fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Chip(if (roofOpen) "Réduire" else "Afficher", roofOpen) { roofOpen = !roofOpen }
                     }
-                    if (roofOpen) RoofPanel(project)
+                    if (roofOpen) RoofPanel(project) { startRoofPick() }
                 }
                 4 -> ImageTab(project, projName) { tab = 0 }
                 else -> DocumentsScreen(project, projName)
             }
+            if (tab == 0 && project.roofPick) RoofPickBar(project, Modifier.align(Alignment.BottomCenter)) { tab = 3 }
         }
         if (tab == 0 && !hide) {
             PropsPanel(project, tool, forme, onForme, pickMode, { pickMode = it }, panelOpen, { panelOpen = it }, panelBig, { panelBig = it })
@@ -2591,6 +2691,11 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
         if (tool != Tool.DRAW) p.drawCancel()
         if (tool != Tool.TRIM) p.trimFirst = null
         if (tool != Tool.MEASURE) p.reglePending = null
+        p.endPreview(); p.marquee = null
+    }
+    // les traits du cordeau laissés après une pose disparaissent d'eux-mêmes
+    LaunchedEffect(p.guides) {
+        if (p.guides.isNotEmpty()) { delay(2500L); if (draftPts.isEmpty() && p.ghost == null) p.guides = emptyList() }
     }
     fun toW(o: Offset) = Offset((o.x - off.x) / scale, (o.y - off.y) / scale)
     fun zoomBy(f: Float) {
@@ -2609,6 +2714,8 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
 
     // ----- gestes : toucher, double toucher
     val dens = LocalDensity.current.density
+    /** Le cordeau accroche à la même distance au doigt quel que soit le zoom. */
+    fun tune() { p.cordTol = (14f * dens / scale).coerceIn(0.05f, 0.4f) }
     val toolNow by rememberUpdatedState(tool)
     val pickNow by rememberUpdatedState(pickMode)
     val pickToolNow by rememberUpdatedState(onPickTool)
@@ -2640,6 +2747,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
     fun singleTap(o: Offset) {
         val tool = toolNow
         val w = toW(o)
+        tune(); p.endPreview()
         if (pickNow && tool in PICKABLE) {
             if (tool == Tool.PEG && p.pegMode == 1) p.toggleTouch(p.axeSelAt(w.x, w.y, scale / pxU()))
             else if (tool == Tool.SECTION) p.toggleTouch(p.coupeSelAt(w.x, w.y, scale / pxU()))
@@ -2743,7 +2851,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                     }
                 }
             }
-            .pointerInput(tool, forme, pickMode) {
+            .pointerInput(tool, forme, pickMode to p.winPose) {
                 val selecting = pickMode && tool in PICKABLE
                 when {
                     tool == Tool.PAN -> detectTransformGestures { centroid, pan, z, _ ->
@@ -2773,15 +2881,59 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                         } while (ev.changes.any { it.pressed })
                         brush = null
                     }
+                    // porte, fenêtre, poteau : un toucher les pose ; en glissant, un aperçu montre où ils se poseront et le cordeau trace l'alignement
+                    tool == Tool.DOOR || (tool == Tool.WINDOW && p.winPose == 0) || tool == Tool.COLUMN -> {
+                        fun preview(o: Offset) {
+                            tune(); val w = toW(o)
+                            if (tool == Tool.COLUMN) p.previewColumn(w.x, w.y) else p.previewOpening(w.x, w.y, if (tool == Tool.DOOR) OType.DOOR else OType.WINDOW)
+                        }
+                        detectDragGestures(
+                            onDragStart = { o -> preview(o) },
+                            onDrag = { ch, _ -> ch.consume(); preview(ch.position) },
+                            onDragEnd = {
+                                val gh = p.ghost
+                                if (gh != null) {
+                                    // le point posé est le centre de l'aperçu : la pose retrouve la même place
+                                    val cx = if (gh.kind == 0) (gh.x1 + gh.x2) / 2f else gh.x1
+                                    val cy = if (gh.kind == 0) (gh.y1 + gh.y2) / 2f else gh.y1
+                                    p.endPreview()
+                                    tune()
+                                    if (tool == Tool.COLUMN) p.addColumn(cx, cy)
+                                    else p.addOpening(cx, cy, if (tool == Tool.DOOR) OType.DOOR else OType.WINDOW)
+                                } else p.endPreview()
+                            },
+                            onDragCancel = { p.endPreview() }
+                        )
+                    }
+                    // outil Choisir : un doigt qui glisse tend un rectangle ; tout ce qu'il couvre est choisi
+                    tool == Tool.SELECT -> detectDragGestures(
+                        onDragStart = { o -> val w = toW(o); p.marquee = floatArrayOf(w.x, w.y, w.x, w.y) },
+                        onDrag = { ch, _ ->
+                            ch.consume()
+                            val w = toW(ch.position)
+                            p.marquee?.let { m -> p.marquee = floatArrayOf(m[0], m[1], w.x, w.y) }
+                        },
+                        onDragEnd = {
+                            val m = p.marquee
+                            p.marquee = null
+                            if (m != null && abs(m[2] - m[0]) * scale > 8f && abs(m[3] - m[1]) * scale > 8f) {
+                                val msg = p.selectInRect(m[0], m[1], m[2], m[3], p.marqueeAdd)
+                                Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onDragCancel = { p.marquee = null }
+                    )
                     tool == Tool.WALL || tool == Tool.SLAB || tool == Tool.SURFACE || tool == Tool.BEAM || tool == Tool.RAIL -> detectDragGestures(
                         onDragStart = { o ->
-                            val w = toW(o); val (x, y) = p.snap(w.x, w.y)
+                            tune(); val w = toW(o); val (x, y) = p.snapG(w.x, w.y)
                             anchor = Offset(x, y); draftPts = emptyList(); draft = emptyList()
                         },
                         onDrag = { ch, _ ->
                             ch.consume()
                             val w = toW(ch.position)
-                            var (x, y) = p.snap(w.x, w.y)
+                            tune()
+                            var (x, y) = p.snapG(w.x, w.y)
+                            val gx = x; val gy = y
                             var sq = false
                             if (forme == Forme.LINE) {
                                 val ss = if (p.squareOn) p.squareSnap(anchor.x, anchor.y, x, y) else null
@@ -2792,6 +2944,7 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                                 }
                             }
                             square = sq
+                            if (x != gx || y != gy) p.guides = emptyList()      // l'équerre a déplacé le point : le trait du cordeau ne dirait plus vrai
                             val pts = formePoints(forme, anchor.x, anchor.y, x, y)
                             draftPts = pts
                             draft = if (tool == Tool.WALL) outline(pts, p.tplWall, forme != Forme.LINE)
@@ -2811,8 +2964,8 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                                     Toast.makeText(ctx, "Pour soustraire, choisissez une forme (rectangle, cercle…)", Toast.LENGTH_SHORT).show()
                                 }
                             } else if (tool == Tool.WALL) {
-                                if (forme == Forme.LINE) { if (hypot(bw, bh) > 0.1f) p.addWalls(outline(pts, p.tplWall, false)) }
-                                else if (bw >= 0.3f && bh >= 0.3f) p.addWalls(outline(pts, p.tplWall, true))
+                                if (forme == Forme.LINE) { if (hypot(bw, bh) > 0.1f) p.addWalls(outline(pts, p.tplWall, false), autoBase = true) }
+                                else if (bw >= 0.3f && bh >= 0.3f) p.addWalls(outline(pts, p.tplWall, true), autoBase = true)
                             } else if (tool == Tool.BEAM || tool == Tool.RAIL) {
                                 val kd = if (tool == Tool.BEAM) BarKind.POUTRE else BarKind.GARDE_CORPS
                                 if (forme == Forme.LINE) { if (hypot(bw, bh) > 0.1f) p.addBarreShape(kd, pts, false) }
@@ -2820,9 +2973,9 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                             } else if (pts.size >= 3 && bw >= 0.3f && bh >= 0.3f) {
                                 if (tool == Tool.SURFACE) p.addSurface(pts) else p.addSlab(pts)
                             }
-                            draft = emptyList(); draftPts = emptyList(); square = false
+                            draft = emptyList(); draftPts = emptyList(); square = false; p.guides = emptyList()
                         },
-                        onDragCancel = { draft = emptyList(); draftPts = emptyList(); square = false }
+                        onDragCancel = { draft = emptyList(); draftPts = emptyList(); square = false; p.guides = emptyList() }
                     )
                     tool == Tool.MOVE -> detectDragGestures(
                         onDragStart = { o -> val w = toW(o); moving = p.moveBegin(w.x, w.y, maxOf(0.3f, 26.dp.toPx() / scale)) },
@@ -2935,14 +3088,24 @@ fun PlanEditor(p: Project, tool: Tool, forme: Forme, pickMode: Boolean, full: Bo
                 Chip("Abandonner", false) { p.drawCancel() }
             }
         }
-        Column(Modifier.align(Alignment.TopEnd).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            RoundIcon(Ico.ZOOM_IN, 38.dp) { zoomBy(1.25f) }
-            RoundIcon(Ico.ZOOM_OUT, 38.dp) { zoomBy(0.8f) }
-            RoundIcon(Ico.FIT, 38.dp) {
+        Column(Modifier.align(Alignment.TopEnd).padding(8.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            // la règle : on appuie, on est directement dans l'outil (on rappuie pour revenir au choix)
+            RoundIcon(Ico.RULER, 36.dp, tool == Tool.MEASURE, Color(0xFFD81B60)) {
+                if (tool == Tool.MEASURE) pickToolNow(Tool.SELECT) else { p.sel = null; pickToolNow(Tool.MEASURE) }
+            }
+            // le cordeau : tendu, ce qu'on pose s'aligne sur l'existant
+            RoundIcon(Ico.CORDEAU, 36.dp, p.cordeau) {
+                p.cordeau = !p.cordeau
+                if (!p.cordeau) p.guides = emptyList()
+                Toast.makeText(ctx, if (p.cordeau) "Cordeau tendu : murs, portes, fenêtres et poteaux s'alignent sur ce qui est déjà posé" else "Cordeau détendu : pose libre", Toast.LENGTH_SHORT).show()
+            }
+            RoundIcon(Ico.ZOOM_IN, 36.dp) { zoomBy(1.25f) }
+            RoundIcon(Ico.ZOOM_OUT, 36.dp) { zoomBy(0.8f) }
+            RoundIcon(Ico.FIT, 36.dp) {
                 val (s, ox, oy) = Render.fitPlan(p, vs.width.toFloat(), vs.height.toFloat())
                 scale = s.coerceIn(15f, 300f); off = Offset(ox, oy)
             }
-            RoundIcon(Ico.FULL, 38.dp) { onFull() }
+            RoundIcon(Ico.FULL, 36.dp) { onFull() }
             CalquesMenu(p)
         }
     }
